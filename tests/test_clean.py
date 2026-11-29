@@ -672,3 +672,13 @@ def test_protected_artist_parenthesis_survives_timeline_cleaning():
         (1533, "君の知らない物語", "ryo(supercell)"),
     ]
     assert clean.extract_plain_songs_from_source_timeline(source)[-1].artist == "ryo(supercell)"
+
+
+def test_official_trailing_star_in_title_is_preserved():
+    """BV13d12znERP：`粛清!!ロリ神レクイエム☆` 的尾星是正式标题，R04 只管行首装饰。"""
+    assert clean.clean_song_or_artist_part("粛清!!ロリ神レクイエム☆") == "粛清!!ロリ神レクイエム☆"
+    parsed = clean.parse_song_line_after_timestamp(
+        "3:03:35 粛清!!ロリ神レクイエム☆/しぐれうい"
+    )
+    assert parsed is not None
+    assert (parsed.song, parsed.artist) == ("粛清!!ロリ神レクイエム☆", "しぐれうい")

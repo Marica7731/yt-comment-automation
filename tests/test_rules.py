@@ -62,6 +62,7 @@ def test_r09_protected_titles():
     assert rules.has_protected_title("ryo(supercell)")
     assert rules.has_protected_title("DISH//")
     assert rules.has_protected_title("ツインテールは20歳まで♡")
+    assert rules.has_protected_title("粛清!!ロリ神レクイエム☆")
     assert not rules.has_protected_title("バラライカ")
 
 

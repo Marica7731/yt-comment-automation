@@ -52,6 +52,7 @@ PROTECTED_TITLE_PATTERNS = [
     re.compile(r"ryo\(supercell\)"),
     re.compile(r"ナノウ\(ほえほえP\)"),
     re.compile(r"ツインテールは20歳まで♡"),
+    re.compile(r"粛清!!ロリ神レクイエム☆"),
 ]
 
 # --- R13 标题前数字序号（后跟空格或非数字）---
