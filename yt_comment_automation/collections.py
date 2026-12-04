@@ -12,8 +12,9 @@ import re
 import time
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 
-from . import bili_comment, config
+from . import bili_comment, config, yt_fetch
 
 logger = logging.getLogger("yt_comment_automation")
 
@@ -24,6 +25,7 @@ UA = (
 )
 
 PART_RE = re.compile(r"^\[(\d{4}-\d{2}-\d{2})\]\[([\w-]{11})\](.*)$", re.S)
+P_PAGE_RE = re.compile(r"^P\d+$", re.I)
 
 
 @dataclass
@@ -78,12 +80,39 @@ def _fetch_json(url: str, retries: int = 3) -> dict:
     raise RuntimeError(f"接口请求失败: {url}: {last_err}")
 
 
+def _date_from_pubdate(value: object) -> str:
+    """把 B 站 Unix 投稿时间转换为中国时区的日期。"""
+    try:
+        timestamp = int(value or 0)
+        if timestamp <= 0:
+            return ""
+        return datetime.fromtimestamp(
+            timestamp, tz=timezone(timedelta(hours=8))
+        ).date().isoformat()
+    except (OverflowError, OSError, TypeError, ValueError):
+        return ""
+
+
+def _fetch_unformatted_page_metadata(bvid: str) -> tuple[str, str]:
+    """P001/P002 这类页面名不含日期和 YouTube ID，从视频详情补齐。"""
+    data = _fetch_json(f"{VIEW_API}?bvid={bvid}")
+    if data.get("code") != 0:
+        raise RuntimeError(f"视频详情接口异常 {bvid}: {data.get('message')}")
+    body = data.get("data") or {}
+    part_date = _date_from_pubdate(body.get("pubdate"))
+    yt_id = yt_fetch.extract_description_first_line_youtube_url(
+        str(body.get("desc") or "")
+    )
+    return part_date, yt_id
+
+
 def fetch_collection_videos(anchor_bvid: str, collection_name: str) -> list[CollectionVideo]:
     data = _fetch_json(f"{VIEW_API}?bvid={anchor_bvid}")
     if data.get("code") != 0:
         raise RuntimeError(f"合集接口异常 {anchor_bvid}: {data.get('message')}")
     season = (data.get("data") or {}).get("ugc_season") or {}
     videos: list[CollectionVideo] = []
+    page_metadata: dict[str, tuple[str, str]] = {}
     for section in season.get("sections", []) or []:
         for ep in section.get("episodes", []) or []:
             bvid = ep.get("bvid") or ""
@@ -92,6 +121,16 @@ def fetch_collection_videos(anchor_bvid: str, collection_name: str) -> list[Coll
             m = PART_RE.match(raw_part)
             if m:
                 part_date, yt_id = m.group(1), m.group(2)
+            elif bvid and P_PAGE_RE.fullmatch(raw_part.strip()):
+                if bvid not in page_metadata:
+                    page_metadata[bvid] = _fetch_unformatted_page_metadata(bvid)
+                part_date, yt_id = page_metadata[bvid]
+                if not part_date:
+                    raise RuntimeError(
+                        f"{bvid} 的 {raw_part} 页面详情没有可用投稿日期，拒绝静默排除候选"
+                    )
+                if not yt_id:
+                    logger.warning("%s 的 %s 页面简介首行没有 YouTube 链接", bvid, raw_part)
             else:
                 part_date, yt_id = "", ""
             videos.append(
