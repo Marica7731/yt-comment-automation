@@ -185,6 +185,20 @@ def test_paired_ascii_quote_title_kept():
     assert parsed.artist == "凛々咲"
 
 
+def test_interior_cjk_quote_pair_in_artist_is_preserved():
+    # 歌手字段内部的成对 CJK 引号（作品名）不能被当成松散尾部引号剥掉。
+    # 例：fromミュージカル『テニスの王子様』 末尾的 』 与内部 『 配对。
+    line = "1:29:56 ヘビーレイン / fromミュージカル『テニスの王子様』"
+    parsed = clean.parse_song_line_after_timestamp(line)
+    assert parsed is not None
+    assert parsed.song == "ヘビーレイン"
+    assert parsed.artist == "fromミュージカル『テニスの王子様』"
+
+    # 仅尾部孤立收尾引号（无配对开引号）仍按旧行为剥掉。
+    lone = clean.strip_loose_edge_title_quotes("歌手名」")
+    assert lone == "歌手名"
+
+
 def test_numbered_attached_index_stripped():
     line = "6:16 01.heavenly blue / Kalafina"
     parsed = clean.parse_song_line_after_timestamp(line)

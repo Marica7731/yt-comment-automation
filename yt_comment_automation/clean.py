@@ -497,6 +497,11 @@ def strip_loose_edge_title_quotes(text: str) -> str:
             else:
                 next_t = t[1:].strip()
         elif t[-1] in closing_pairs:
+            opener = closing_pairs[t[-1]]
+            if opener in t[:-1]:
+                # 成对引号位于文本内部时（如 fromミュージカル『テニスの王子様』），
+                # 尾部收尾引号是正式名称的一部分，保留本体。
+                break
             next_t = t[:-1].strip()
         if next_t == t:
             break
