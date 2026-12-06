@@ -257,7 +257,14 @@ def strip_transliteration_parens_from_line(line: str) -> str:
         # R09：括号若属于受保护正式名（如 `ryo(supercell)`），整行清洗时也不能剥离。
         # 只看括号紧邻的字段尾部，避免因为行内别处出现受保护名而误留真正的罗马字括号。
         owner = line[: match.start()].rstrip()
-        owner_tail = re.split(r"[\s/／|｜]+", owner)[-1] if owner else ""
+        owner_parts = [part for part in re.split(r"[\s/／|｜]+", owner) if part]
+        owner_tail = owner_parts[-1] if owner_parts else ""
+        # `いのちの名前 Piano ver.〈Inochi no Namae〉`：尾部的 ver. 是歌名本体，
+        # 但注音注释属于整个日文歌名，不能因为紧邻 token 是拉丁版本词就误判所有者。
+        for index in range(len(owner_parts) - 2, -1, -1):
+            if contains_japanese(owner_parts[index]):
+                owner_tail = " ".join(owner_parts[index:])
+                break
         if rules_has_protected_title(f"{owner_tail}{match.group(0).strip()}"):
             return match.group(0)
         # R06 的罗马字/译文括号是跟在名称后的注释：只有所有者字段含日文时才成立。
@@ -530,11 +537,14 @@ def strip_unpaired_leading_ascii_quote(text: str) -> str:
 
 def clean_song_or_artist_part(text: str) -> str:
     raw = text or ""
+    # 行首序号/环节标记不是标题符号，受保护标题也要先剥掉（`#17. Don't say "lazy"`）。
+    t = strip_leading_song_index_marker(raw).strip()
+    t = strip_leading_song_context_marker(t).strip()
     # 受保护正式标题（R09）：任何清洗步骤都不删改符号，直接返回干净结果
-    if rules_has_protected_title(raw):
-        return raw.strip()
+    if rules_has_protected_title(t):
+        return t
     # 先套用确定性统一规则（R06/R07/R13/R14/R15：表演备注、译文括号、注音、日期、序号）
-    t = apply_unified_rules(raw)
+    t = apply_unified_rules(t)
     t = strip_transliteration_parens_from_line(t).strip()
     t = strip_timeline_tree_prefix(t)
     t = strip_trailing_latin_annotation_suffix(t)

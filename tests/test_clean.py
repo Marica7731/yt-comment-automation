@@ -664,6 +664,25 @@ def test_angle_bracket_transliteration_is_removed_from_song_titles():
     assert all("〈" not in item.song and "〉" not in item.song for item in items)
 
 
+def test_protected_title_keeps_quotes_but_drops_leading_index():
+    """BV1YeCGzSEvo：`#17. Don't say "lazy"` 的引号受 R09 保护，行首编号仍按 R02/R13 剥离。"""
+    parsed = clean.parse_song_line_after_timestamp(
+        '2:32:34 #17. Don\'t say "lazy" / 放課後ティータイム'
+    )
+    assert parsed is not None
+    assert (parsed.song, parsed.artist) == ('Don\'t say "lazy"', "放課後ティータイム")
+    assert clean.clean_song_or_artist_part('#01. Don\'t say "lazy"') == 'Don\'t say "lazy"'
+
+
+def test_romaji_annotation_after_music_version_suffix_is_removed():
+    """BV1YeCGzSEvo：日文歌名以 `Piano ver.` 收尾时，后面的罗马字注释仍应按 R06 删除。"""
+    parsed = clean.parse_song_line_after_timestamp(
+        "0:32:22 #03. いのちの名前 Piano ver.〈Inochi no Namae〉/ 木村弓"
+    )
+    assert parsed is not None
+    assert (parsed.song, parsed.artist) == ("いのちの名前 Piano ver.", "木村弓")
+
+
 def test_latin_artist_name_with_tight_suffix_parenthesis_is_preserved():
     """BV1Acyyz4EyA：`emon(Tes.)` 是正式制作人署名，不是罗马字/译文括号。"""
     assert clean.clean_song_or_artist_part("emon(Tes.)") == "emon(Tes.)"
