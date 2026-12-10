@@ -259,6 +259,10 @@ def strip_transliteration_parens_from_line(line: str) -> str:
         owner = line[: match.start()].rstrip()
         owner_parts = [part for part in re.split(r"[\s/／|｜]+", owner) if part]
         owner_tail = owner_parts[-1] if owner_parts else ""
+        # R09：紧邻 token 本体即受保护名（如拉丁歌手 `ryo` + `(supercell)`）时，
+        # 不能因为同行前面有日文歌名就把 owner 回溯改判而剥掉署名括号。
+        if owner_tail and rules_has_protected_title(f"{owner_tail}{match.group(0).strip()}"):
+            return match.group(0)
         # `いのちの名前 Piano ver.〈Inochi no Namae〉`：尾部的 ver. 是歌名本体，
         # 但注音注释属于整个日文歌名，不能因为紧邻 token 是拉丁版本词就误判所有者。
         for index in range(len(owner_parts) - 2, -1, -1):
@@ -337,6 +341,15 @@ def strip_trailing_latin_annotation_suffix(text: str) -> str:
         parts = re.split(r"\s*[／/]\s*", before or "")
         return parts[-1] if parts else (before or "")
 
+    def _paren_token_protected(before: str, paren_text: str) -> bool:
+        """R09：紧邻括号的最后一个 token（歌手/版本词本体，如 `ryo`）+ 括号
+        命中受保护正式名时，即使 owner 段含日文也不得剥离。"""
+        parts = [p for p in re.split(r"[\s\u3000]+", (before or "").strip()) if p]
+        tail = parts[-1] if parts else ""
+        if not tail:
+            return False
+        return rules_has_protected_title(f"{tail}{paren_text}")
+
     trailing = find_trailing_bracket_suffix(raw)
     if trailing and trailing["before"] and normalize_duplicate_annotation_comparable(
         trailing["before"]
@@ -345,7 +358,8 @@ def strip_trailing_latin_annotation_suffix(text: str) -> str:
     if trailing and trailing["before"] and contains_japanese(_paren_owner_segment(trailing["before"])) and looks_like_romanization_or_translation(
         trailing["content"]
     ):
-        return trailing["before"]
+        if not _paren_token_protected(trailing["before"], trailing["removed"]):
+            return trailing["before"]
 
     tight = re.search(r"([\(（\[［])([^()（）\[\]［］]{1,120})([\)）\]］])\s*$", raw)
     if tight:
@@ -357,7 +371,8 @@ def strip_trailing_latin_annotation_suffix(text: str) -> str:
             if normalize_duplicate_annotation_comparable(before) == normalize_duplicate_annotation_comparable(content):
                 return before
             if contains_japanese(_paren_owner_segment(before)) and looks_like_romanization_or_translation(content):
-                return before
+                if not _paren_token_protected(before, f"{open_b}{inner}{close_b}"):
+                    return before
 
     def repl(match: re.Match) -> str:
         open_b, inner, close_b = match.group(2), match.group(3), match.group(4)
@@ -371,7 +386,8 @@ def strip_trailing_latin_annotation_suffix(text: str) -> str:
         ):
             return ""
         if before and contains_japanese(_paren_owner_segment(before)) and looks_like_romanization_or_translation(content):
-            return ""
+            if not _paren_token_protected(before, f"{open_b}{inner}{close_b}"):
+                return ""
         return match.group(0)
 
     return re.sub(r"([ \t\u3000]+)([\(（\[［])([^()（）\[\]［］]{1,120})([\)）\]］])\s*$", repl, raw).strip()

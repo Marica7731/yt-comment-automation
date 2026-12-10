@@ -707,6 +707,19 @@ def test_protected_artist_parenthesis_survives_timeline_cleaning():
     assert clean.extract_plain_songs_from_source_timeline(source)[-1].artist == "ryo(supercell)"
 
 
+def test_protected_artist_parenthesis_survives_dash_separator_line():
+    """BV1EfCJz2EKD：日文歌名 + ` - ` 分隔符 + `ryo(supercell)` 歌手时，
+    不能因为整行含日文就把 (supercell) 当罗马字注音剥掉（R09）。"""
+    parsed = clean.parse_song_line_after_timestamp("1:34:28 メルト - ryo(supercell)")
+    assert parsed is not None
+    assert (parsed.song, parsed.artist) == ("メルト", "ryo(supercell)")
+    assert clean.clean_song_or_artist_part("メルト - ryo(supercell)") == "メルト - ryo(supercell)"
+    # 空格分隔的紧邻括号同样受保护
+    parsed_spaced = clean.parse_song_line_after_timestamp("0:57:31 シュガーバイン - ryo (supercell)")
+    assert parsed_spaced is not None
+    assert (parsed_spaced.song, parsed_spaced.artist) == ("シュガーバイン", "ryo (supercell)")
+
+
 def test_official_trailing_star_in_title_is_preserved():
     """BV13d12znERP：`粛清!!ロリ神レクイエム☆` 的尾星是正式标题，R04 只管行首装饰。"""
     assert clean.clean_song_or_artist_part("粛清!!ロリ神レクイエム☆") == "粛清!!ロリ神レクイエム☆"
