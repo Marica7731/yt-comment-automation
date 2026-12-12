@@ -185,6 +185,18 @@ def test_paired_ascii_quote_title_kept():
     assert parsed.artist == "凛々咲"
 
 
+def test_emoji_ex_prefix_stripped():
+    # 「emoji装饰+EX序号」组合前缀（🎸EX. 返场/加唱）应与 🎸01.、🎸EN. 同样剥离
+    line = "🎸EX. 0:36:20 キミの気持ちが知りたいの！ / 迷電ワークス"
+    parsed = clean.parse_song_line_after_timestamp(line)
+    assert parsed is not None
+    assert parsed.song == "キミの気持ちが知りたいの！"
+    assert parsed.artist == "迷電ワークス"
+
+    # 剥完序号必须剩时间戳开头才生效：无时间戳的 EX 行不误伤
+    assert clean.parse_song_line_after_timestamp("🎸EX. 感謝の気持ち / 迷電ワークス") is None
+
+
 def test_interior_cjk_quote_pair_in_artist_is_preserved():
     # 歌手字段内部的成对 CJK 引号（作品名）不能被当成松散尾部引号剥掉。
     # 例：fromミュージカル『テニスの王子様』 末尾的 』 与内部 『 配对。

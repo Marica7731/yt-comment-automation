@@ -986,14 +986,14 @@ def parse_song_line_after_timestamp(line: str) -> Optional[ParsedSong]:
     - 行尾罗马字/译文括号（先删再拆，避免其内部 " - " 被误当分隔符）
     """
     t = strip_weird_leading_chars(line)
-    # 🎸01. 0:05:03 … / 🎸EN. 1:01:08 …：剥「emoji装饰+序号」组合前缀直到时间戳开头。
+    # 🎸01. 0:05:03 … / 🎸EN. 1:01:08 … / 🎸EX. 0:36:20 …：剥「emoji装饰+序号」组合前缀直到时间戳开头。
     # 剥完序号必须剩时间戳开头才生效（保护 8.8 等数字歌名与无时间戳行）
     for _ in range(3):
         t2 = re.sub(r"^(?![-—–−][A-Za-z0-9])[^\dA-Za-zぁ-んァ-ヶ一-龯々〆〤]+", "", t).strip()
         if t2 == t:
             break
         t = t2
-        t2 = re.sub(r"^(?:\d{1,3}|EN|en)\s*[.、.．]\s*", "", t).strip()
+        t2 = re.sub(r"^(?:\d{1,3}|EN|en|EX|ex)\s*[.、.．]\s*", "", t).strip()
         if t2 == t or not re.match(r"^\d{1,2}:\d{2}(?::\d{2})?", t2):
             break
         t = t2
