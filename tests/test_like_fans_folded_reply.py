@@ -25,27 +25,37 @@ def _load_functions(names: set[str], namespace: dict):
 
 def test_comment_sweep_uses_chronological_pages_with_bounded_depth():
     tree = ast.parse((ROOT / "like_fans.py").read_text(encoding="utf-8"))
-    names = {"COMMENT_LIST_SORT", "COMMENT_LIST_PAGE_SIZE", "COMMENT_SWEEP_MAX_PAGES"}
+    names = {
+        "COMMENT_LIST_SORT",
+        "COMMENT_LIST_PAGE_SIZE",
+        "COMMENT_SWEEP_MAX_PAGES",
+        "COMMENT_NESTED_PAGE_SIZE",
+    }
     assignments = [
         node
         for node in tree.body
         if isinstance(node, ast.Assign)
         and any(isinstance(target, ast.Name) and target.id in names for target in node.targets)
     ]
-    function = next(
+    functions = [
         node
         for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name == "top_level_reply_list_url"
-    )
-    module = ast.Module(body=[*assignments, function], type_ignores=[])
+        if isinstance(node, ast.FunctionDef)
+        and node.name in {"top_level_reply_list_url", "nested_reply_list_url"}
+    ]
+    module = ast.Module(body=[*assignments, *functions], type_ignores=[])
     ast.fix_missing_locations(module)
     namespace = {}
     exec(compile(module, str(ROOT / "like_fans.py"), "exec"), namespace)
 
     assert namespace["COMMENT_LIST_SORT"] == 0
     assert namespace["COMMENT_SWEEP_MAX_PAGES"] == 5
+    assert namespace["COMMENT_NESTED_PAGE_SIZE"] == 20
     assert namespace["top_level_reply_list_url"](123, 2) == (
         "https://api.bilibili.com/x/v2/reply?type=1&oid=123&sort=0&ps=20&pn=2"
+    )
+    assert namespace["nested_reply_list_url"](123, 456, 2) == (
+        "https://api.bilibili.com/x/v2/reply/reply?type=1&oid=123&root=456&ps=20&pn=2"
     )
 
 
@@ -70,7 +80,6 @@ def test_msgfeed_scan_can_return_cursor_metadata():
     )
 
     pages, cursors = namespace["fetch_msgfeed_pages"](
-        pause=lambda _: None,
         include_cursors=True,
     )
 
@@ -81,7 +90,7 @@ def test_msgfeed_scan_can_return_cursor_metadata():
     ]
     assert calls == [(None, None), (10, 100)]
     calls.clear()
-    assert namespace["fetch_msgfeed_pages"](pause=lambda _: None) == pages
+    assert namespace["fetch_msgfeed_pages"]() == pages
 
 
 def test_recent_sweep_pages_cover_window_and_one_boundary_page():
@@ -133,8 +142,8 @@ def test_sweep_reopens_stale_local_like_only_when_live_state_is_unliked():
     def reopen_applied_unliked(rpids, reason, path):
         reopened.append((rpids, reason, path))
 
-    def add_review_candidate(*args):
-        queued.append(args)
+    def add_review_candidate(*args, **kwargs):
+        queued.append((args, kwargs))
         return True
 
     namespace = _load_functions(
@@ -163,6 +172,8 @@ def test_sweep_reopens_stale_local_like_only_when_live_state_is_unliked():
             "action": 0,
             "content": {"message": "ten-hour comment"},
         },
+        root_id="98",
+        root_page=3,
     )
 
     assert created is True
@@ -172,7 +183,172 @@ def test_sweep_reopens_stale_local_like_only_when_live_state_is_unliked():
     assert reopened == [
         ([123], "评论区实时状态确认未赞", Path("/tmp/like_review.json"))
     ]
-    assert queued == [(456, 123, "ten-hour comment", "sweep:BV1owned1234", "BV1owned1234")]
+    assert queued == [
+        (
+            (456, 123, "ten-hour comment", "sweep:BV1owned1234", "BV1owned1234"),
+            {"root_id": "98", "root_page": 3},
+        )
+    ]
+
+
+def test_nested_reply_tasks_cover_all_api_pages():
+    tree = ast.parse((ROOT / "like_fans.py").read_text(encoding="utf-8"))
+    names = {"COMMENT_NESTED_PAGE_SIZE"}
+    assignments = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id in names for target in node.targets)
+    ]
+    functions = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name in {"nested_reply_page_count", "nested_reply_page_tasks"}
+    ]
+    namespace = {}
+    module = ast.Module(body=[*assignments, *functions], type_ignores=[])
+    ast.fix_missing_locations(module)
+    exec(compile(module, str(ROOT / "like_fans.py"), "exec"), namespace)
+
+    reply = {"rpid": 456, "rcount": 52, "replies": [{"rpid": 1}, {"rpid": 2}, {"rpid": 3}]}
+    assert namespace["nested_reply_page_count"](52) == 3
+    assert namespace["nested_reply_page_tasks"]("BV1owned1234", 123, reply) == [
+        ("BV1owned1234", 123, 456, 1),
+        ("BV1owned1234", 123, 456, 2),
+        ("BV1owned1234", 123, 456, 3),
+    ]
+
+
+def test_bvid_aid_conversion_and_recent_snapshot_window():
+    from datetime import date, datetime, timedelta, timezone
+
+    tree = ast.parse((ROOT / "like_fans.py").read_text(encoding="utf-8"))
+    names = {"BV_ALPHABET", "BV_XOR_CODE", "BV_MASK_CODE"}
+    assignments = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id in names for target in node.targets)
+    ]
+    functions = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name in {"bvid_to_aid", "recent_snapshot_bvids"}
+    ]
+    namespace = {"date": date, "datetime": datetime, "timedelta": timedelta, "timezone": timezone}
+    module = ast.Module(body=[*assignments, *functions], type_ignores=[])
+    ast.fix_missing_locations(module)
+    exec(compile(module, str(ROOT / "like_fans.py"), "exec"), namespace)
+
+    assert namespace["bvid_to_aid"]("BV17x411w7KC") == 170001
+    assert namespace["bvid_to_aid"]("invalid") is None
+    now = datetime(2026, 12, 13, tzinfo=timezone.utc).timestamp()
+    videos = [
+        {"bvid": "BV1recent0000", "part_date": "2026-12-13"},
+        {"bvid": "BV1monthold0", "part_date": "2026-11-20"},
+        {"bvid": "BV1weekold00", "part_date": "2026-12-07"},
+        {"bvid": "BV1old000000", "part_date": "2026-10-30"},
+    ]
+    assert namespace["recent_snapshot_bvids"](videos, now=now, days=7) == {
+        "BV1recent0000",
+        "BV1weekold00",
+    }
+    assert namespace["recent_snapshot_bvids"](videos, now=now, days=30) == {
+        "BV1recent0000",
+        "BV1monthold0",
+        "BV1weekold00",
+    }
+
+
+def test_known_bvids_convert_to_oids_without_per_video_api_lookups():
+    tree = ast.parse((ROOT / "like_fans.py").read_text(encoding="utf-8"))
+    names = {"BV_ALPHABET", "BV_XOR_CODE", "BV_MASK_CODE"}
+    assignments = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id in names for target in node.targets)
+    ]
+    functions = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name in {"bvid_to_aid", "bvids_to_oids"}
+    ]
+    namespace = {}
+    module = ast.Module(body=[*assignments, *functions], type_ignores=[])
+    ast.fix_missing_locations(module)
+    exec(compile(module, str(ROOT / "like_fans.py"), "exec"), namespace)
+
+    assert namespace["bvids_to_oids"](
+        ["BV17x411w7KC", "invalid"]
+    ) == {"BV17x411w7KC": 170001}
+
+
+def test_apply_verification_reads_the_saved_nested_reply_page_first():
+    from types import SimpleNamespace
+
+    calls = []
+
+    def fetch_nested_reply_page(oid, root_id, pn):
+        calls.append((oid, root_id, pn))
+        return {"data": {"replies": [{"rpid": 123, "action": 0}]}}
+
+    namespace = _load_functions(
+        {"resolve_real_liked"},
+        {
+            "root_id_by_rpid": {"123": "98"},
+            "root_page_by_rpid": {"123": 3},
+            "our_root_rpid_cache": {},
+            "item_uri": {},
+            "bili_comment": SimpleNamespace(),
+            "cookies": {},
+            "re": __import__("re"),
+            "fetch_nested_reply_page": fetch_nested_reply_page,
+            "reply_is_liked": lambda reply: reply.get("action") == 1,
+        },
+    )
+
+    assert namespace["resolve_real_liked"](456, 123) is False
+    assert calls == [(456, "98", 3)]
+
+
+def test_rotating_window_reaches_the_tail_over_consecutive_cycles():
+    namespace = _load_functions({"rotating_window"}, {})
+    values = list("abcdefghij")
+    observed = set()
+    for slot in range(3):
+        observed.update(
+            namespace["rotating_window"](values, 4, slot, key=lambda value: value)
+        )
+    assert observed == set(values)
+
+
+def test_video_selection_preserves_feed_priority_and_rotates_full_own_pool():
+    namespace = _load_functions(
+        {"rotating_window", "select_active_videos"}, {}
+    )
+    videos = {f"BV{i:010d}": i for i in range(1, 11)}
+    feed = {"BV0000000008": 8, "BV0000000009": 9}
+    priority = {"BV0000000001"}
+
+    first = namespace["select_active_videos"](
+        videos, feed, priority, max_videos=5, feed_limit=1, slot=0
+    )
+    second = namespace["select_active_videos"](
+        videos, feed, priority, max_videos=5, feed_limit=1, slot=1
+    )
+    third = namespace["select_active_videos"](
+        videos, feed, priority, max_videos=5, feed_limit=1, slot=2
+    )
+
+    assert first[0] == ("BV0000000001", 1)
+    assert first[1] == ("BV0000000008", 8)
+    assert {bvid for bvid, _ in first}.isdisjoint({"BV0000000009"})
+    assert {bvid for bvid, _ in second} >= {"BV0000000001", "BV0000000008"}
+    assert {bvid for bvid, _ in first + second + third} == set(videos)
 
 
 def test_collect_video_oids_keeps_videos_from_earlier_pages():
