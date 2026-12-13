@@ -174,6 +174,17 @@ BASE_MSGFEED = (
     "https://api.bilibili.com/x/msgfeed/reply?platform=web&build=0&mobi_app=web&web_location=0.0"
 )
 MSGFEED_MAX_PAGES = 10
+COMMENT_LIST_SORT = 0  # 按时间排序，避免新评论被高回复数评论挤出前几页。
+COMMENT_LIST_PAGE_SIZE = 20
+COMMENT_SWEEP_MAX_PAGES = 5
+
+
+def top_level_reply_list_url(oid, pn):
+    """Build a chronological top-level reply page URL for a video."""
+    return (
+        f"https://api.bilibili.com/x/v2/reply?type=1&oid={oid}"
+        f"&sort={COMMENT_LIST_SORT}&ps={COMMENT_LIST_PAGE_SIZE}&pn={pn}"
+    )
 
 
 def save_liked_set():
@@ -248,12 +259,9 @@ def resolve_real_liked(oid, rpid, root_id=None):
     返回 True=已赞 False=未赞 None=所有来源都查不到（复核失败宁漏勿撤）。
     """
     try:
-        for pn in (1, 2, 3):
+        for pn in range(1, COMMENT_SWEEP_MAX_PAGES + 1):
             pace(2.0)
-            list_url = (
-                f"https://api.bilibili.com/x/v2/reply?type=1&oid={oid}"
-                f"&sort=2&ps=20&pn={pn}"
-            )
+            list_url = top_level_reply_list_url(oid, pn)
             req_d = urllib.request.Request(list_url, headers=headers)
             with urllib.request.urlopen(req_d, timeout=30) as resp_d:
                 dd = json.loads(resp_d.read().decode("utf-8"))
@@ -484,14 +492,12 @@ total_items = len(all_items)
 # 2. 评论区补扫：折叠评论（纯表情等）可能不进 msgfeed，msgfeed 聚合也只显示
 #    同会话最新一条——对涉及视频的评论区直接扫一遍，未赞的粉丝评论补赞。
 video_oids = collect_video_oids(sweep_items)
+sweep_page_limit_hits = []
 for bvid, oid in video_oids.items():
-    for pn in (1, 2, 3):
+    for pn in range(1, COMMENT_SWEEP_MAX_PAGES + 1):
         try:
             pace(2.0)
-            sweep_url = (
-                f"https://api.bilibili.com/x/v2/reply?type=1&oid={oid}"
-                f"&sort=2&ps=20&pn={pn}"
-            )
+            sweep_url = top_level_reply_list_url(oid, pn)
             req3 = urllib.request.Request(sweep_url, headers=headers)
             with urllib.request.urlopen(req3, timeout=30) as resp3:
                 d3 = json.loads(resp3.read().decode("utf-8"))
@@ -516,6 +522,15 @@ for bvid, oid in video_oids.items():
             print(f"  ⋯待审核(评论区补扫 {bvid}) rpid={rpid2} {content2[:30]!r}", flush=True)
         if len(replies) < 20:
             break
+    else:
+        sweep_page_limit_hits.append(bvid)
+
+if sweep_page_limit_hits:
+    print(
+        "⚠️评论区补扫达到单视频页数上限的数量: "
+        f"{len(sweep_page_limit_hits)} / {len(video_oids)}",
+        flush=True,
+    )
 
 review_payload = save_review_candidates()
 review_summary = f"点赞候选待 Codex 审核: {review_payload['count']} 条，文件: {REVIEW_PATH}"

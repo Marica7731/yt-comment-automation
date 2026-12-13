@@ -23,6 +23,32 @@ def _load_functions(names: set[str], namespace: dict):
     return namespace
 
 
+def test_comment_sweep_uses_chronological_pages_with_bounded_depth():
+    tree = ast.parse((ROOT / "like_fans.py").read_text(encoding="utf-8"))
+    names = {"COMMENT_LIST_SORT", "COMMENT_LIST_PAGE_SIZE", "COMMENT_SWEEP_MAX_PAGES"}
+    assignments = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id in names for target in node.targets)
+    ]
+    function = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "top_level_reply_list_url"
+    )
+    module = ast.Module(body=[*assignments, function], type_ignores=[])
+    ast.fix_missing_locations(module)
+    namespace = {}
+    exec(compile(module, str(ROOT / "like_fans.py"), "exec"), namespace)
+
+    assert namespace["COMMENT_LIST_SORT"] == 0
+    assert namespace["COMMENT_SWEEP_MAX_PAGES"] == 5
+    assert namespace["top_level_reply_list_url"](123, 2) == (
+        "https://api.bilibili.com/x/v2/reply?type=1&oid=123&sort=0&ps=20&pn=2"
+    )
+
+
 def test_collect_video_oids_keeps_videos_from_earlier_pages():
     namespace = _load_functions(
         {"collect_video_oids"},
