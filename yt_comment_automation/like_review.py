@@ -349,13 +349,22 @@ def apply_approved(
     save_liked_set: Callable[[], None] | None = None,
     sleep: Callable[[float], None] = time.sleep,
     reviewer: str = "codex",
+    eligible_sources: set[str] | None = None,
     now: Callable[[], datetime] | None = None,
 ) -> dict[str, Any]:
     """执行已批准点赞；每条 action 前复核真实状态，逐条保存结果。"""
     target = Path(path) if path else review_path()
     payload = load_review(target)
     clock = now or (lambda: datetime.now(timezone.utc))
-    all_approved = [item for item in payload.get("candidates") or [] if item.get("status") == "approved"]
+    all_approved = [
+        item
+        for item in payload.get("candidates") or []
+        if item.get("status") == "approved"
+        and (
+            eligible_sources is None
+            or str(item.get("source") or "msgfeed") in eligible_sources
+        )
+    ]
     liked = liked_set if liked_set is not None else set()
     liked_count = skipped_count = failed_count = 0
     approved = all_approved

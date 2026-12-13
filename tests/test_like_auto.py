@@ -26,6 +26,64 @@ def test_select_pending_caps_batch_and_skips_terminal_states():
     assert [item["rpid"] for item in selected] == [2, 3]
 
 
+def test_select_work_ignores_legacy_video_sweep_candidates():
+    payload = {
+        "candidates": [
+            {"rpid": 1, "status": "pending", "source": "sweep:BV1old000000"},
+            {"rpid": 2, "status": "pending", "source": "msgfeed"},
+            {"rpid": 3, "status": "approved", "source": "requested:BV1other00000"},
+            {"rpid": 4, "status": "pending"},
+        ]
+    }
+
+    selected = like_auto.select_work(payload, 10)
+
+    assert [item["rpid"] for item in selected] == [2, 4]
+
+
+def test_apply_approved_filters_to_message_center_source(tmp_path: Path):
+    review_path = tmp_path / "like_review.json"
+    like_review.save_review(
+        {
+            "candidates": [
+                {
+                    "oid": 10,
+                    "rpid": 1,
+                    "source": "sweep:BV1old000000",
+                    "status": "approved",
+                    "fetched_at": like_review._now(),
+                },
+                {
+                    "oid": 20,
+                    "rpid": 2,
+                    "source": "msgfeed",
+                    "status": "approved",
+                    "fetched_at": like_review._now(),
+                },
+            ],
+            "max_count": 10,
+        },
+        review_path,
+    )
+    sent = []
+
+    result = like_review.apply_approved(
+        lambda oid, rpid: False,
+        lambda oid, rpid: sent.append(rpid) or {"code": 0},
+        review_path,
+        eligible_sources={"msgfeed"},
+        sleep=lambda _: None,
+    )
+
+    assert sent == [2]
+    assert result["liked"] == 1
+    statuses = {
+        item["rpid"]: item["status"]
+        for item in like_review.load_review(review_path)["candidates"]
+    }
+    assert statuses == {1: "approved", 2: "applied"}
+
+
 def test_select_work_keeps_stale_candidates_for_live_revalidation():
     payload = {
         "candidates": [
@@ -77,7 +135,7 @@ def test_parse_args_rejects_oversized_batch():
         like_auto.parse_args(["--max-count", "21"])
 
 
-def test_scan_timeout_allows_the_full_bounded_comment_sweep():
+def test_scan_timeout_allows_the_full_bounded_message_feed_scan():
     assert like_auto.parse_args([]).scan_timeout == 360
 
 

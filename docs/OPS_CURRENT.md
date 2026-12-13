@@ -81,28 +81,23 @@ The CLI requires the user's approval text; Codex cannot self-assign this state.
 
 WDC runs `like_auto.py` every 20 minutes. It is a direct unattended wrapper:
 
-1. Scan msgfeed once, then sweep its eligible own videos plus every known own
-   video from the processed ledger and collection snapshot. The snapshot
-   fallback keeps discovery working when msgfeed stops surfacing new replies;
-   the full-history sweep only queues comments from the last 48 hours.
-   BVIDs are converted to aids locally; each run prioritizes up to 20 videos
-   from the last 3 days and 10 msgfeed videos, with remaining slots rotating
-   across all other known own videos. The run has a 70-video window, a 70-page
-   top-level cap, and 8 nested-reply pages (78 comment pages total).
-   Top-level pages are time-sorted, up to 5 per video. Nested replies include
-   inline previews and paginated detail pages, with root ID/page saved on each
-   candidate for exact pre-action state verification.
-   The like-success terminal notice lists the video link, commenter username,
+1. Discover candidates only from the Bilibili message-center “replies to me”
+   feed, following its cursor up to the 10-page cap. Do not discover comments
+   by scanning video pages, the processed ledger, or the collection snapshot.
+   Legacy sweep candidates are excluded from unattended batches.
+2. Process eligible message-center candidates in batches of at most 10 without
+   rescanning between batches. The scan timeout is 360 seconds, within cron's
+   900-second outer bound; this is a ceiling, not an added delay between likes.
+3. Before every toggle action, verify the live state of that exact message-feed
+   candidate. If its reply location is missing, bounded video-comment reads may
+   be used only to verify that candidate; they must never add candidates.
+   An unavailable state never triggers an action.
+4. The like-success terminal notice lists the video link, commenter username,
    and comment text; it omits comment IDs.
-2. Process the resulting queue in batches of at most 10 without rescanning
-   between batches. The scan timeout is 360 seconds, within cron's 900-second
-   outer bound; this is a ceiling, not an added delay between likes.
-3. Before every toggle action, read the current Bilibili like state. A stale
-   queue timestamp is refreshed only after that live read confirms the reply
-   still exists and is unliked; an unavailable state never triggers an action.
-4. Keep 8 seconds between actual like actions, including across batch
+5. Keep 8 seconds between actual like actions, including across batch
    boundaries. Retry action failures from the ledger within the 8-batch cap;
-   retry stale or unavailable candidates only when a fresh scan sees them again.
+   retry stale or unavailable candidates only when a fresh message-center scan
+   sees them again.
 
 Codex does not approve individual likes. Its heartbeat checks scheduling,
 freshness, queue state, success accounting, and unrecoverable failures.

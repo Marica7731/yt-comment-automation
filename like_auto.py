@@ -41,6 +41,10 @@ def select_work(
     selected: list[dict] = []
     excluded = exclude_rpids or set()
     for item in payload.get("candidates") or []:
+        # The legacy queue may contain completed candidates from the former
+        # comment-section sweep. Only message-center candidates are actionable.
+        if str(item.get("source") or "msgfeed") != "msgfeed":
+            continue
         if str(item.get("rpid")) in excluded:
             continue
         status = str(item.get("status") or "pending")
@@ -98,7 +102,8 @@ def run_like_auto(
             open_work = [
                 item
                 for item in payload.get("candidates") or []
-                if (
+                if str(item.get("source") or "msgfeed") == "msgfeed"
+                and (
                     item.get("status") in {"pending", "approved"}
                     or (
                         item.get("status") == "failed"
@@ -158,7 +163,8 @@ def run_like_auto(
         open_work = [
             item
             for item in payload.get("candidates") or []
-            if (
+            if str(item.get("source") or "msgfeed") == "msgfeed"
+            and (
                 item.get("status") in {"pending", "approved"}
                 or (
                     item.get("status") == "failed"
