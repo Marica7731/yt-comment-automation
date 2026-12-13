@@ -94,7 +94,8 @@ WDC runs `like_auto.py` every 20 minutes. It is a direct unattended wrapper:
    The like-success terminal notice lists the video link, commenter username,
    and comment text; it omits comment IDs.
 2. Process the resulting queue in batches of at most 10 without rescanning
-   between batches.
+   between batches. The scan timeout is 360 seconds, within cron's 900-second
+   outer bound; this is a ceiling, not an added delay between likes.
 3. Before every toggle action, read the current Bilibili like state. A stale
    queue timestamp is refreshed only after that live read confirms the reply
    still exists and is unliked; an unavailable state never triggers an action.

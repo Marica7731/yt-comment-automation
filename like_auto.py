@@ -22,7 +22,7 @@ from yt_comment_automation import like_review  # noqa: E402
 
 RETRYABLE_RESULTS = {"api_error", "exception"}
 DEFAULT_ROUNDS = 8
-DEFAULT_SCAN_TIMEOUT = 240
+DEFAULT_SCAN_TIMEOUT = 360
 DEFAULT_APPLY_TIMEOUT = 600
 DEFAULT_PAUSE_SECONDS = 8.0
 

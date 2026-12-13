@@ -77,6 +77,10 @@ def test_parse_args_rejects_oversized_batch():
         like_auto.parse_args(["--max-count", "21"])
 
 
+def test_scan_timeout_allows_the_full_bounded_comment_sweep():
+    assert like_auto.parse_args([]).scan_timeout == 360
+
+
 def test_run_like_auto_processes_remaining_pending_batches(tmp_path: Path, monkeypatch):
     review_path = tmp_path / "like_review.json"
     like_review.merge_candidates(
