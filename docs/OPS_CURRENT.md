@@ -83,7 +83,8 @@ WDC runs `like_auto.py` every 20 minutes. It is a direct unattended wrapper:
 
 1. Scan msgfeed once, then sweep its eligible own videos plus every known own
    video from the processed ledger and collection snapshot. The snapshot
-   fallback keeps discovery working when msgfeed stops surfacing new replies.
+   fallback keeps discovery working when msgfeed stops surfacing new replies;
+   the full-history sweep only queues comments from the last 48 hours.
    BVIDs are converted to aids locally; each run prioritizes up to 20 videos
    from the last 3 days and 10 msgfeed videos, with remaining slots rotating
    across all other known own videos. The run has a 70-video window, a 70-page

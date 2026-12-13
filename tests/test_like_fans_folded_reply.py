@@ -154,6 +154,7 @@ def test_sweep_reopens_stale_local_like_only_when_live_state_is_unliked():
             "review_statuses": review_statuses,
             "save_liked_set": save_liked_set,
             "reply_is_liked": lambda reply: reply.get("action") == 1,
+                "reply_is_recent": lambda reply: True,
             "remember_liked": lambda rpid: None,
             "like_review": SimpleNamespace(
                 reopen_applied_unliked=reopen_applied_unliked
@@ -285,6 +286,57 @@ def test_known_bvids_convert_to_oids_without_per_video_api_lookups():
     assert namespace["bvids_to_oids"](
         ["BV17x411w7KC", "invalid"]
     ) == {"BV17x411w7KC": 170001}
+
+
+def test_sweep_reply_freshness_window_excludes_old_comments():
+    from types import SimpleNamespace
+
+    now = 2_000_000
+    tree = ast.parse((ROOT / "like_fans.py").read_text(encoding="utf-8"))
+    assignment = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(
+            isinstance(target, ast.Name)
+            and target.id == "COMMENT_SWEEP_RECENT_WINDOW_SECONDS"
+            for target in node.targets
+        )
+    )
+    function = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "reply_is_recent"
+    )
+    module = ast.Module(body=[assignment, function], type_ignores=[])
+    ast.fix_missing_locations(module)
+    namespace = {"time": SimpleNamespace(time=lambda: now)}
+    exec(compile(module, str(ROOT / "like_fans.py"), "exec"), namespace)
+
+    assert namespace["reply_is_recent"]({"ctime": now - 47 * 3600}) is True
+    assert namespace["reply_is_recent"]({"ctime": now - 49 * 3600}) is False
+    assert namespace["reply_is_recent"]({"ctime": None}) is False
+
+
+def test_sweep_does_not_enqueue_old_unliked_comment():
+    queued = []
+    namespace = _load_functions(
+        {"process_sweep_reply"},
+        {
+            "OWNER_MID": "owner",
+            "reply_is_recent": lambda reply: False,
+            "add_review_candidate": lambda *args, **kwargs: queued.append((args, kwargs)),
+        },
+    )
+
+    created = namespace["process_sweep_reply"](
+        456,
+        "BV1owned1234",
+        {"member": {"mid": "fan", "uname": "viewer"}, "rpid": 123, "ctime": 1},
+    )
+
+    assert created is False
+    assert queued == []
 
 
 def test_refreshing_approved_candidate_adds_commenter_metadata():

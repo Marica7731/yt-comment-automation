@@ -193,6 +193,19 @@ def bvids_to_oids(bvids):
     return result
 
 
+COMMENT_SWEEP_RECENT_WINDOW_SECONDS = 48 * 60 * 60
+
+
+def reply_is_recent(reply, now=None):
+    """Only enqueue fresh comments during the full-history video rotation."""
+    try:
+        ctime = int(reply.get("ctime"))
+    except (AttributeError, TypeError, ValueError):
+        return False
+    current = time.time() if now is None else float(now)
+    return ctime >= current - COMMENT_SWEEP_RECENT_WINDOW_SECONDS
+
+
 def rotating_window(items, limit, slot, key):
     """Return a deterministic rotating slice so bounded scans do not starve tails."""
     ordered = sorted(items, key=key)
@@ -695,7 +708,7 @@ def process_items(items):
 def process_sweep_reply(oid, bvid, reply, root_id="", root_page=None):
     """Reconcile comment-sweep hits against their live like flag and local state."""
     mid = str((reply.get("member") or {}).get("mid") or "")
-    if mid == OWNER_MID:
+    if mid == OWNER_MID or not reply_is_recent(reply):
         return False
 
     rpid = reply.get("rpid")
