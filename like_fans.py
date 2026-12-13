@@ -470,6 +470,43 @@ def process_items(items):
     return new_likes
 
 
+def process_sweep_reply(oid, bvid, reply):
+    """Reconcile comment-sweep hits against their live like flag and local state."""
+    mid = str((reply.get("member") or {}).get("mid") or "")
+    if mid == OWNER_MID:
+        return False
+
+    rpid = reply.get("rpid")
+    key = str(rpid)
+    content = (reply.get("content") or {}).get("message", "")
+    if reply_is_liked(reply):
+        remember_liked(rpid)
+        return False
+
+    existing_status = review_statuses.get(key)
+    if key in liked_set:
+        liked_set.discard(key)
+        save_liked_set()
+
+    if existing_status == "applied":
+        try:
+            like_review.reopen_applied_unliked(
+                [rpid],
+                "评论区实时状态确认未赞",
+                REVIEW_PATH,
+            )
+        except (KeyError, RuntimeError, ValueError) as err:
+            print(f"  ⚠️已执行候选恢复失败 rpid={rpid}: {err}", flush=True)
+            return False
+        review_statuses[key] = "pending"
+        print(f"  ↻评论区复核确认未赞，恢复候选 rpid={rpid}", flush=True)
+
+    created = add_review_candidate(oid, rpid, content, f"sweep:{bvid}", bvid)
+    if created and existing_status is None:
+        print(f"  ⋯待审核(评论区补扫 {bvid}) rpid={rpid} {content[:30]!r}", flush=True)
+    return created
+
+
 # 1. 游标翻页：完整扫描到末页或安全上限，避免第一页已赞掩盖后续漏赞。
 all_items = []
 sweep_items = []
@@ -506,20 +543,7 @@ for bvid, oid in video_oids.items():
             break
         replies = (d3.get("data") or {}).get("replies") or []
         for rp in replies:
-            mid2 = str((rp.get("member") or {}).get("mid") or "")
-            rpid2 = rp.get("rpid")
-            content2 = (rp.get("content") or {}).get("message", "")
-            if mid2 == OWNER_MID:
-                continue
-            if str(rpid2) in liked_set:
-                continue
-            if reply_is_liked(rp):
-                remember_liked(rpid2)
-                continue
-            created = add_review_candidate(oid, rpid2, content2, f"sweep:{bvid}", bvid)
-            if not created:
-                continue
-            print(f"  ⋯待审核(评论区补扫 {bvid}) rpid={rpid2} {content2[:30]!r}", flush=True)
+            process_sweep_reply(oid, bvid, rp)
         if len(replies) < 20:
             break
     else:

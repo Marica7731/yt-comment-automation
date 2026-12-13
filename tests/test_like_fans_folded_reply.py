@@ -49,6 +49,63 @@ def test_comment_sweep_uses_chronological_pages_with_bounded_depth():
     )
 
 
+def test_sweep_reopens_stale_local_like_only_when_live_state_is_unliked():
+    from types import SimpleNamespace
+
+    liked_set = {"123"}
+    review_statuses = {"123": "applied"}
+    saved_states = []
+    reopened = []
+    queued = []
+
+    def save_liked_set():
+        saved_states.append(set(liked_set))
+
+    def reopen_applied_unliked(rpids, reason, path):
+        reopened.append((rpids, reason, path))
+
+    def add_review_candidate(*args):
+        queued.append(args)
+        return True
+
+    namespace = _load_functions(
+        {"process_sweep_reply"},
+        {
+            "OWNER_MID": "owner",
+            "liked_set": liked_set,
+            "review_statuses": review_statuses,
+            "save_liked_set": save_liked_set,
+            "reply_is_liked": lambda reply: reply.get("action") == 1,
+            "remember_liked": lambda rpid: None,
+            "like_review": SimpleNamespace(
+                reopen_applied_unliked=reopen_applied_unliked
+            ),
+            "REVIEW_PATH": Path("/tmp/like_review.json"),
+            "add_review_candidate": add_review_candidate,
+        },
+    )
+
+    created = namespace["process_sweep_reply"](
+        456,
+        "BV1owned1234",
+        {
+            "member": {"mid": "fan"},
+            "rpid": 123,
+            "action": 0,
+            "content": {"message": "ten-hour comment"},
+        },
+    )
+
+    assert created is True
+    assert liked_set == set()
+    assert saved_states == [set()]
+    assert review_statuses["123"] == "pending"
+    assert reopened == [
+        ([123], "评论区实时状态确认未赞", Path("/tmp/like_review.json"))
+    ]
+    assert queued == [(456, 123, "ten-hour comment", "sweep:BV1owned1234", "BV1owned1234")]
+
+
 def test_collect_video_oids_keeps_videos_from_earlier_pages():
     namespace = _load_functions(
         {"collect_video_oids"},
