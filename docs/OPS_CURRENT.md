@@ -92,8 +92,8 @@ WDC runs `like_auto.py` every 20 minutes. It is a direct unattended wrapper:
    candidate. If its reply location is missing, bounded video-comment reads may
    be used only to verify that candidate; they must never add candidates.
    An unavailable state never triggers an action.
-4. The like-success terminal notice lists the video link, commenter username,
-   and comment text; it omits comment IDs.
+4. The like-success terminal notice labels each field on its own line, in this
+   order: comment text, commenter username, video link. It omits comment IDs.
 5. Keep 8 seconds between actual like actions, including across batch
    boundaries. Retry action failures from the ledger within the 8-batch cap;
    retry stale or unavailable candidates only when a fresh message-center scan

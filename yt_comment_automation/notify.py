@@ -456,7 +456,7 @@ def build_like_action_brief(
 
 
 def build_like_success_brief(results: Iterable[dict[str, Any]]) -> str:
-    """Return successful likes with the video link, commenter, and content."""
+    """Return successful likes with labeled content, commenter, and video link."""
     rows = [
         row
         for row in results
@@ -469,8 +469,9 @@ def build_like_success_brief(results: Iterable[dict[str, Any]]) -> str:
         video_url = f"https://www.bilibili.com/video/{bvid}" if bvid else uri
         commenter = str(row.get("commenter") or "用户名未知").strip()
         content = str(row.get("content", "")).replace("\r", " ").replace("\n", " ").strip()
-        lines.append(video_url or "视频链接未知")
-        lines.append(f"评论者：{commenter}｜内容：{content}")
+        lines.append(f"评论内容：{content}")
+        lines.append(f"评论者：{commenter}")
+        lines.append(f"视频链接：{video_url or '视频链接未知'}")
     return "\n".join(lines)
 
 

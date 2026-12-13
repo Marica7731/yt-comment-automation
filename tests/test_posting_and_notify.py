@@ -386,8 +386,9 @@ def test_like_success_brief_lists_video_and_commenter_without_comment_id():
     )
 
     assert brief == (
-        "https://www.bilibili.com/video/BV1XvpqzYEWu\n"
-        "评论者：Potato3834｜内容：[比心] 下一行"
+        "评论内容：[比心] 下一行\n"
+        "评论者：Potato3834\n"
+        "视频链接：https://www.bilibili.com/video/BV1XvpqzYEWu"
     )
     assert "rpid" not in brief
 
