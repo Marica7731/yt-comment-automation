@@ -48,6 +48,21 @@ def test_msgfeed_scan_follows_notification_cursor_pages():
     assert calls == [(None, None), (10, 100)]
 
 
+def test_msgfeed_commenter_reads_bilibili_nickname_and_legacy_fields():
+    namespace = _load_functions({"msgfeed_commenter"}, {})
+
+    assert namespace["msgfeed_commenter"](
+        {"user": {"mid": 123, "nickname": "留言者昵称"}}
+    ) == "留言者昵称"
+    assert namespace["msgfeed_commenter"](
+        {"user": {"uname": "legacy uname"}}
+    ) == "legacy uname"
+    assert namespace["msgfeed_commenter"](
+        {"item": {"member": {"name": "nested member"}}}
+    ) == "nested member"
+    assert namespace["msgfeed_commenter"]({"user": {"mid": 123}}) == ""
+
+
 def test_candidate_discovery_is_limited_to_msgfeed():
     source = (ROOT / "like_fans.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
@@ -74,6 +89,14 @@ def test_candidate_discovery_is_limited_to_msgfeed():
     assert len(candidate_calls) == 1
     assert isinstance(candidate_calls[0].args[3], ast.Constant)
     assert candidate_calls[0].args[3].value == "msgfeed"
+    commenter_arg = next(
+        keyword.value
+        for keyword in candidate_calls[0].keywords
+        if keyword.arg == "commenter"
+    )
+    assert isinstance(commenter_arg, ast.Call)
+    assert isinstance(commenter_arg.func, ast.Name)
+    assert commenter_arg.func.id == "msgfeed_commenter"
     top_level_reads = [
         node
         for node in ast.walk(tree)

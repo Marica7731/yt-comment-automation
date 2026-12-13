@@ -122,6 +122,20 @@ def _bvid_from_uri(uri: str) -> str | None:
     return m.group(1) if m else None
 
 
+def msgfeed_commenter(entry):
+    """Read the commenter display name from Bilibili msgfeed user fields."""
+    item = entry.get("item") or {}
+    users = (entry.get("user"), item.get("user"), item.get("member"))
+    for user in users:
+        if not isinstance(user, dict):
+            continue
+        for field in ("nickname", "uname", "name"):
+            name = str(user.get(field) or "").strip()
+            if name:
+                return name
+    return ""
+
+
 BASE_MSGFEED = (
     "https://api.bilibili.com/x/msgfeed/reply?platform=web&build=0&mobi_app=web&web_location=0.0"
 )
@@ -457,8 +471,7 @@ def process_items(items):
             item.get("uri", ""),
             root_id=item.get("root_id", ""),
             root_page=item.get("root_page"),
-            commenter=(it.get("user") or {}).get("uname")
-            or (it.get("user") or {}).get("name", ""),
+            commenter=msgfeed_commenter(it),
         )
         if not created:
             continue
