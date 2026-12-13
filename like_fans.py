@@ -61,6 +61,48 @@ root_page_by_rpid = {
     if str(item.get("root_page") or "").isdigit()
 }
 review_candidates: dict[str, dict] = {}
+comment_metadata_by_rpid: dict[str, dict] = {}
+
+
+def remember_comment_metadata(reply):
+    """Keep metadata already returned by live comment-state verification."""
+    if not isinstance(reply, dict):
+        return
+    rpid = str(reply.get("rpid") or "").strip()
+    if not rpid:
+        return
+    metadata = {}
+    member = reply.get("member") or {}
+    if isinstance(member, dict):
+        commenter = str(member.get("uname") or "").strip()
+        if commenter:
+            metadata["commenter"] = commenter
+    try:
+        ctime = int(reply.get("ctime") or 0)
+    except (TypeError, ValueError):
+        ctime = 0
+    if ctime > 0:
+        metadata["ctime"] = ctime
+    content = reply.get("content") or {}
+    if isinstance(content, dict):
+        message = str(content.get("message") or "").strip()
+        if message:
+            metadata["content"] = message
+    if metadata:
+        comment_metadata_by_rpid.setdefault(rpid, {}).update(metadata)
+
+
+def attach_like_comment_metadata(rows):
+    """Enrich successful-like rows from comment objects read during verification."""
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        metadata = comment_metadata_by_rpid.get(str(row.get("rpid") or ""), {})
+        for field in ("commenter", "content"):
+            if not str(row.get(field) or "").strip() and metadata.get(field):
+                row[field] = metadata[field]
+        if metadata.get("ctime"):
+            row["ctime"] = metadata["ctime"]
 
 
 def add_review_candidate(
@@ -273,6 +315,7 @@ def resolve_real_liked(oid, rpid, root_id=None, root_page=None):
                 replies = data.get("replies") or []
                 for rp in replies:
                     if str(rp.get("rpid")) == str(rpid):
+                        remember_comment_metadata(rp)
                         return reply_is_liked(rp)
                 page = data.get("page") or {}
                 root_reply = data.get("root") or {}
@@ -286,6 +329,7 @@ def resolve_real_liked(oid, rpid, root_id=None, root_page=None):
                 dd = fetch_nested_reply_page(oid, root, page_number)
                 for rp in ((dd.get("data") or {}).get("replies")) or []:
                     if str(rp.get("rpid")) == str(rpid):
+                        remember_comment_metadata(rp)
                         return reply_is_liked(rp)
 
         for pn in range(1, COMMENT_VERIFY_MAX_PAGES + 1):
@@ -297,6 +341,7 @@ def resolve_real_liked(oid, rpid, root_id=None, root_page=None):
             replies = (dd.get("data") or {}).get("replies") or []
             for rp in replies:
                 if str(rp.get("rpid")) == str(rpid):
+                    remember_comment_metadata(rp)
                     return reply_is_liked(rp)
             if len(replies) < COMMENT_LIST_PAGE_SIZE:
                 break
@@ -343,7 +388,7 @@ try:
                 root_page=root_page_by_rpid.get(str(rpid)),
             )
 
-        return like_review.apply_approved(
+        result = like_review.apply_approved(
             resolve_candidate,
             send_like,
             path,
@@ -352,6 +397,8 @@ try:
             sleep=time.sleep,
             eligible_sources={"msgfeed"},
         )
+        attach_like_comment_metadata(result.get("executed") or [])
+        return result
 
     RUN_TS = notify.beijing_now()
 except Exception:  # noqa: BLE001

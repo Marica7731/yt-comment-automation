@@ -63,6 +63,34 @@ def test_msgfeed_commenter_reads_bilibili_nickname_and_legacy_fields():
     assert namespace["msgfeed_commenter"]({"user": {"mid": 123}}) == ""
 
 
+def test_comment_metadata_from_state_read_fills_missing_commenter_and_time():
+    metadata = {}
+    namespace = _load_functions(
+        {"remember_comment_metadata", "attach_like_comment_metadata"},
+        {"comment_metadata_by_rpid": metadata},
+    )
+
+    namespace["remember_comment_metadata"](
+        {
+            "rpid": 901,
+            "ctime": 1700000000,
+            "member": {"uname": "真实用户名"},
+            "content": {"message": "来自评论详情"},
+        }
+    )
+    rows = [{"rpid": "901", "commenter": "", "content": "来自消息提醒"}]
+    namespace["attach_like_comment_metadata"](rows)
+
+    assert rows == [
+        {
+            "rpid": "901",
+            "commenter": "真实用户名",
+            "content": "来自消息提醒",
+            "ctime": 1700000000,
+        }
+    ]
+
+
 def test_candidate_discovery_is_limited_to_msgfeed():
     source = (ROOT / "like_fans.py").read_text(encoding="utf-8")
     tree = ast.parse(source)

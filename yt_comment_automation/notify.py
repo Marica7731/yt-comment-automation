@@ -456,7 +456,7 @@ def build_like_action_brief(
 
 
 def build_like_success_brief(results: Iterable[dict[str, Any]]) -> str:
-    """Return successful likes with labeled content, commenter, and video link."""
+    """Return successful likes with content, commenter, comment time, and video link."""
     rows = [
         row
         for row in results
@@ -471,6 +471,15 @@ def build_like_success_brief(results: Iterable[dict[str, Any]]) -> str:
         content = str(row.get("content", "")).replace("\r", " ").replace("\n", " ").strip()
         lines.append(f"评论内容：{content}")
         lines.append(f"评论者：{commenter}")
+        try:
+            ctime = int(row.get("ctime") or 0)
+        except (TypeError, ValueError):
+            ctime = 0
+        if ctime > 0:
+            comment_time = datetime.fromtimestamp(ctime, BEIJING_TZ).strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
+            lines.append(f"评论时间：{comment_time}")
         lines.append(f"视频链接：{video_url or '视频链接未知'}")
     return "\n".join(lines)
 

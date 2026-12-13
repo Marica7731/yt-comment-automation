@@ -378,6 +378,7 @@ def test_like_success_brief_lists_video_and_commenter_without_comment_id():
                 "bvid": "BV1XvpqzYEWu",
                 "commenter": "Potato3834",
                 "content": "[比心]\n下一行",
+                "ctime": 1700000000,
                 "result": "liked",
             },
             {"rpid": "902", "content": "已赞", "result": "already_liked"},
@@ -388,6 +389,7 @@ def test_like_success_brief_lists_video_and_commenter_without_comment_id():
     assert brief == (
         "评论内容：[比心] 下一行\n"
         "评论者：Potato3834\n"
+        "评论时间：2023-11-15 06:13:20\n"
         "视频链接：https://www.bilibili.com/video/BV1XvpqzYEWu"
     )
     assert "rpid" not in brief
