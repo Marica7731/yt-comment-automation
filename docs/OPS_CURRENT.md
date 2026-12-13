@@ -91,6 +91,8 @@ WDC runs `like_auto.py` every 20 minutes. It is a direct unattended wrapper:
    Top-level pages are time-sorted, up to 5 per video. Nested replies include
    inline previews and paginated detail pages, with root ID/page saved on each
    candidate for exact pre-action state verification.
+   The like-success terminal notice lists the video link, commenter username,
+   and comment text; it omits comment IDs.
 2. Process the resulting queue in batches of at most 10 without rescanning
    between batches.
 3. Before every toggle action, read the current Bilibili like state. A stale

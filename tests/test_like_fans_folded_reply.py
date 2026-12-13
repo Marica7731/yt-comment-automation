@@ -167,7 +167,7 @@ def test_sweep_reopens_stale_local_like_only_when_live_state_is_unliked():
         456,
         "BV1owned1234",
         {
-            "member": {"mid": "fan"},
+            "member": {"mid": "fan", "uname": "viewer"},
             "rpid": 123,
             "action": 0,
             "content": {"message": "ten-hour comment"},
@@ -186,7 +186,7 @@ def test_sweep_reopens_stale_local_like_only_when_live_state_is_unliked():
     assert queued == [
         (
             (456, 123, "ten-hour comment", "sweep:BV1owned1234", "BV1owned1234"),
-            {"root_id": "98", "root_page": 3},
+            {"root_id": "98", "root_page": 3, "commenter": "viewer"},
         )
     ]
 
@@ -285,6 +285,31 @@ def test_known_bvids_convert_to_oids_without_per_video_api_lookups():
     assert namespace["bvids_to_oids"](
         ["BV17x411w7KC", "invalid"]
     ) == {"BV17x411w7KC": 170001}
+
+
+def test_refreshing_approved_candidate_adds_commenter_metadata():
+    namespace = _load_functions(
+        {"add_review_candidate"},
+        {
+            "root_id_by_rpid": {},
+            "root_page_by_rpid": {},
+            "review_statuses": {"123": "approved"},
+            "liked_set": set(),
+            "review_candidates": {},
+        },
+    )
+
+    created = namespace["add_review_candidate"](
+        456,
+        123,
+        "comment",
+        "sweep:BV1owned1234",
+        "BV1owned1234",
+        commenter="Potato3834",
+    )
+
+    assert created is True
+    assert namespace["review_candidates"]["123"]["commenter"] == "Potato3834"
 
 
 def test_apply_verification_reads_the_saved_nested_reply_page_first():

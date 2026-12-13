@@ -64,7 +64,15 @@ review_candidates: dict[str, dict] = {}
 
 
 def add_review_candidate(
-    oid, rpid, content, source, bvid="", uri="", root_id="", root_page=None
+    oid,
+    rpid,
+    content,
+    source,
+    bvid="",
+    uri="",
+    root_id="",
+    root_page=None,
+    commenter="",
 ):
     key = str(rpid)
     normalized_root_id = str(root_id or "")
@@ -79,7 +87,7 @@ def add_review_candidate(
     existing_status = review_statuses.get(key)
     if key in liked_set or key in review_candidates:
         return False
-    if existing_status is not None and existing_status != "pending":
+    if existing_status is not None and existing_status not in {"pending", "approved"}:
         return False
     review_candidates[key] = {
         "oid": oid,
@@ -88,10 +96,11 @@ def add_review_candidate(
         "source": source,
         "bvid": bvid or "",
         "uri": uri or "",
+        "commenter": str(commenter or "").strip(),
         "root_id": normalized_root_id or root_id_by_rpid.get(key, ""),
         "root_page": normalized_root_page or root_page_by_rpid.get(key),
     }
-    if existing_status == "pending":
+    if existing_status in {"pending", "approved"}:
         return True
     return existing_status is None
 
@@ -672,6 +681,8 @@ def process_items(items):
             item.get("uri", ""),
             root_id=item.get("root_id", ""),
             root_page=item.get("root_page"),
+            commenter=(it.get("user") or {}).get("uname")
+            or (it.get("user") or {}).get("name", ""),
         )
         if not created:
             continue
@@ -720,6 +731,7 @@ def process_sweep_reply(oid, bvid, reply, root_id="", root_page=None):
         bvid,
         root_id=root_id,
         root_page=root_page,
+        commenter=(reply.get("member") or {}).get("uname", ""),
     )
     if created and existing_status is None:
         print(f"  ⋯待审核(评论区补扫 {bvid}) rpid={rpid} {content[:30]!r}", flush=True)

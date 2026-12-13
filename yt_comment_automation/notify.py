@@ -456,21 +456,22 @@ def build_like_action_brief(
 
 
 def build_like_success_brief(results: Iterable[dict[str, Any]]) -> str:
-    """Return only successfully liked reply IDs and their original contents."""
+    """Return successful likes with the video link, commenter, and content."""
     rows = [
         row
         for row in results
         if str(row.get("result") or row.get("status") or "") == "liked"
     ]
-    return "\n".join(
-        "rpid={rpid} content={content}".format(
-            rpid=row.get("rpid", ""),
-            content=(
-                str(row.get("content", "")).replace("\r", " ").replace("\n", " ").strip()
-            ),
-        )
-        for row in rows
-    )
+    lines: list[str] = []
+    for row in rows:
+        bvid = str(row.get("bvid") or "").strip()
+        uri = str(row.get("uri") or "").strip()
+        video_url = f"https://www.bilibili.com/video/{bvid}" if bvid else uri
+        commenter = str(row.get("commenter") or "用户名未知").strip()
+        content = str(row.get("content", "")).replace("\r", " ").replace("\n", " ").strip()
+        lines.append(video_url or "视频链接未知")
+        lines.append(f"评论者：{commenter}｜内容：{content}")
+    return "\n".join(lines)
 
 
 def channel_label(desc_profile: str = "") -> str:

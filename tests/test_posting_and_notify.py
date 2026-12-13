@@ -368,18 +368,28 @@ def test_like_action_brief_lists_candidates():
     assert "resolve_real_liked precheck → passed" in brief
 
 
-def test_like_success_brief_only_lists_liked_rpid_and_content():
+def test_like_success_brief_lists_video_and_commenter_without_comment_id():
     from yt_comment_automation import notify
 
     brief = notify.build_like_success_brief(
         [
-            {"rpid": "901", "content": "[比心]\n下一行", "result": "liked"},
+            {
+                "rpid": "901",
+                "bvid": "BV1XvpqzYEWu",
+                "commenter": "Potato3834",
+                "content": "[比心]\n下一行",
+                "result": "liked",
+            },
             {"rpid": "902", "content": "已赞", "result": "already_liked"},
             {"rpid": "903", "content": "失败", "result": "api_error"},
         ]
     )
 
-    assert brief == "rpid=901 content=[比心] 下一行"
+    assert brief == (
+        "https://www.bilibili.com/video/BV1XvpqzYEWu\n"
+        "评论者：Potato3834｜内容：[比心] 下一行"
+    )
+    assert "rpid" not in brief
 
 
 def test_comment_success_terminal_brief_contains_only_requested_payload():
