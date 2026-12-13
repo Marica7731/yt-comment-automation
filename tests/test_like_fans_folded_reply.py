@@ -49,6 +49,75 @@ def test_comment_sweep_uses_chronological_pages_with_bounded_depth():
     )
 
 
+def test_msgfeed_scan_can_return_cursor_metadata():
+    from types import SimpleNamespace
+
+    calls = []
+
+    def fetch(cursor_id=None, cursor_time=None):
+        calls.append((cursor_id, cursor_time))
+        if cursor_id is None:
+            return ([{"page": 1}], {"id": 10, "time": 100, "is_end": False})
+        return ([{"page": 2}], {"id": 20, "time": 80, "is_end": True})
+
+    namespace = _load_functions(
+        {"fetch_msgfeed_pages"},
+        {
+            "fetch_msgfeed_page": fetch,
+            "MSGFEED_MAX_PAGES": 10,
+            "time": SimpleNamespace(sleep=lambda _: None),
+        },
+    )
+
+    pages, cursors = namespace["fetch_msgfeed_pages"](
+        pause=lambda _: None,
+        include_cursors=True,
+    )
+
+    assert pages == [[{"page": 1}], [{"page": 2}]]
+    assert cursors == [
+        {"id": 10, "time": 100, "is_end": False},
+        {"id": 20, "time": 80, "is_end": True},
+    ]
+    assert calls == [(None, None), (10, 100)]
+    calls.clear()
+    assert namespace["fetch_msgfeed_pages"](pause=lambda _: None) == pages
+
+
+def test_recent_sweep_pages_cover_window_and_one_boundary_page():
+    tree = ast.parse((ROOT / "like_fans.py").read_text(encoding="utf-8"))
+    names = {"MSGFEED_SWEEP_WINDOW_SECONDS", "MSGFEED_SWEEP_FALLBACK_PAGES"}
+    assignments = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id in names for target in node.targets)
+    ]
+    function = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "recent_msgfeed_sweep_pages"
+    )
+    module = ast.Module(body=[*assignments, function], type_ignores=[])
+    ast.fix_missing_locations(module)
+    namespace = {"time": type("Time", (), {"time": staticmethod(lambda: 10_000_000)})}
+    exec(compile(module, str(ROOT / "like_fans.py"), "exec"), namespace)
+
+    cursors = [
+        {"time": 10_000_000 - 60 * 60},
+        {"time": 10_000_000 - 10 * 60 * 60},
+        {"time": 10_000_000 - 23 * 60 * 60},
+        {"time": 10_000_000 - 25 * 60 * 60},
+        {"time": 10_000_000 - 48 * 60 * 60},
+    ]
+
+    assert namespace["recent_msgfeed_sweep_pages"](cursors) == {0, 1, 2, 3}
+    assert namespace["recent_msgfeed_sweep_pages"](
+        [{"time": None}, {"time": None}, {"time": None}, {"time": None}],
+        now=10_000_000,
+    ) == {0, 1, 2, 3}
+
+
 def test_sweep_reopens_stale_local_like_only_when_live_state_is_unliked():
     from types import SimpleNamespace
 

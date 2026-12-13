@@ -81,7 +81,9 @@ The CLI requires the user's approval text; Codex cannot self-assign this state.
 
 WDC runs `like_auto.py` every 20 minutes. It is a direct unattended wrapper:
 
-1. Scan msgfeed and eligible own-video comments once for the run.
+1. Scan msgfeed once; sweep eligible own videos surfaced by the last 24 hours
+   of feed activity plus one boundary page. Comment pages are time-sorted, up to
+   5 per video and 70 total per run, distributed round-robin.
 2. Process the resulting queue in batches of at most 10 without rescanning
    between batches.
 3. Before every toggle action, read the current Bilibili like state. A stale

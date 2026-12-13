@@ -177,6 +177,9 @@ MSGFEED_MAX_PAGES = 10
 COMMENT_LIST_SORT = 0  # 按时间排序，避免新评论被高回复数评论挤出前几页。
 COMMENT_LIST_PAGE_SIZE = 20
 COMMENT_SWEEP_MAX_PAGES = 5
+COMMENT_SWEEP_MAX_TOTAL_PAGES = 70
+MSGFEED_SWEEP_WINDOW_SECONDS = 24 * 60 * 60
+MSGFEED_SWEEP_FALLBACK_PAGES = 3
 
 
 def top_level_reply_list_url(oid, pn):
@@ -211,14 +214,17 @@ def fetch_msgfeed_pages(
     fetch_page=fetch_msgfeed_page,
     max_pages=MSGFEED_MAX_PAGES,
     pause=time.sleep,
+    include_cursors=False,
 ):
     """Scan every msgfeed page until the cursor ends or the safety cap is hit."""
     cursor_id = cursor_time = None
     pages = []
+    cursors = []
     for page_index in range(max_pages):
         items, cursor = fetch_page(cursor_id, cursor_time)
         pages.append(items)
         cur = cursor or {}
+        cursors.append(cur)
         if cur.get("is_end"):
             break
         next_id, next_time = cur.get("id"), cur.get("time")
@@ -227,7 +233,36 @@ def fetch_msgfeed_pages(
         cursor_id, cursor_time = next_id, next_time
         if page_index + 1 < max_pages:
             pause(2)
-    return pages
+    return (pages, cursors) if include_cursors else pages
+
+
+def recent_msgfeed_sweep_pages(cursors, now=None):
+    """Select feed pages containing recent activity plus one boundary page."""
+    page_count = len(cursors)
+    if not page_count:
+        return set()
+
+    selected = {0}
+    cutoff = (time.time() if now is None else float(now)) - MSGFEED_SWEEP_WINDOW_SECONDS
+    last_recent = None
+    missing_timestamp = False
+    for page_index, cursor in enumerate(cursors):
+        try:
+            page_time = float((cursor or {}).get("time"))
+        except (TypeError, ValueError):
+            selected.add(page_index)
+            missing_timestamp = True
+            continue
+        if page_time >= cutoff:
+            selected.add(page_index)
+            last_recent = page_index
+        elif last_recent is not None:
+            selected.add(page_index)
+            break
+
+    if last_recent is None or missing_timestamp:
+        selected.update(range(min(MSGFEED_SWEEP_FALLBACK_PAGES, page_count)))
+    return selected
 
 
 def resolve_from_msgfeed(oid, rpid):
@@ -510,7 +545,8 @@ def process_sweep_reply(oid, bvid, reply):
 # 1. 游标翻页：完整扫描到末页或安全上限，避免第一页已赞掩盖后续漏赞。
 all_items = []
 sweep_items = []
-pages = fetch_msgfeed_pages()
+pages, page_cursors = fetch_msgfeed_pages(include_cursors=True)
+sweep_page_indices = recent_msgfeed_sweep_pages(page_cursors)
 for page, items in enumerate(pages, 1):
     all_items.extend(items)
     print(f"第{page}页消息: {len(items)} 条", flush=True)
@@ -519,9 +555,8 @@ for page, items in enumerate(pages, 1):
         if ii.get("subject_id") is not None:
             item_uri[ii["subject_id"]] = ii.get("uri", "")
     page_new_likes = process_items(items)
-    # 第一页始终补扫折叠回复；后续页只在发现未赞项时补扫，避免
-    # 完整翻页把几十个旧视频都重新扫一遍而触发扫描超时。
-    if page == 1 or page_new_likes:
+    # 近24小时消息页中的视频都补扫折叠评论；其他历史页仅在发现未赞项时加入。
+    if page - 1 in sweep_page_indices or page_new_likes:
         sweep_items.extend(items)
 page_count = len(pages)
 total_items = len(all_items)
@@ -530,8 +565,16 @@ total_items = len(all_items)
 #    同会话最新一条——对涉及视频的评论区直接扫一遍，未赞的粉丝评论补赞。
 video_oids = collect_video_oids(sweep_items)
 sweep_page_limit_hits = []
-for bvid, oid in video_oids.items():
-    for pn in range(1, COMMENT_SWEEP_MAX_PAGES + 1):
+active_videos = list(video_oids.items())
+sweep_pages_scanned = 0
+budget_exhausted = False
+for pn in range(1, COMMENT_SWEEP_MAX_PAGES + 1):
+    next_active_videos = []
+    for video_index, (bvid, oid) in enumerate(active_videos):
+        if sweep_pages_scanned >= COMMENT_SWEEP_MAX_TOTAL_PAGES:
+            budget_exhausted = True
+            next_active_videos.extend(active_videos[video_index:])
+            break
         try:
             pace(2.0)
             sweep_url = top_level_reply_list_url(oid, pn)
@@ -540,14 +583,26 @@ for bvid, oid in video_oids.items():
                 d3 = json.loads(resp3.read().decode("utf-8"))
         except Exception as sweep_err:  # noqa: BLE001
             print(f"  ⚠️评论区读取失败 {bvid} pn={pn}: {sweep_err}", flush=True)
-            break
+            continue
+        sweep_pages_scanned += 1
         replies = (d3.get("data") or {}).get("replies") or []
         for rp in replies:
             process_sweep_reply(oid, bvid, rp)
-        if len(replies) < 20:
-            break
-    else:
-        sweep_page_limit_hits.append(bvid)
+        if len(replies) == COMMENT_LIST_PAGE_SIZE:
+            if pn < COMMENT_SWEEP_MAX_PAGES:
+                next_active_videos.append((bvid, oid))
+            else:
+                sweep_page_limit_hits.append(bvid)
+    active_videos = next_active_videos
+    if budget_exhausted or not active_videos:
+        break
+
+if budget_exhausted:
+    print(
+        "⚠️评论区补扫达到本轮总页数上限，尚有视频待下轮续扫: "
+        f"{len(active_videos)}",
+        flush=True,
+    )
 
 if sweep_page_limit_hits:
     print(
@@ -555,6 +610,10 @@ if sweep_page_limit_hits:
         f"{len(sweep_page_limit_hits)} / {len(video_oids)}",
         flush=True,
     )
+print(
+    f"评论区补扫: 视频 {len(video_oids)} 个 / 页面 {sweep_pages_scanned} 页",
+    flush=True,
+)
 
 review_payload = save_review_candidates()
 review_summary = f"点赞候选待 Codex 审核: {review_payload['count']} 条，文件: {REVIEW_PATH}"
