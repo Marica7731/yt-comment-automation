@@ -113,6 +113,7 @@ def fetch_collection_videos(anchor_bvid: str, collection_name: str) -> list[Coll
     season = (data.get("data") or {}).get("ugc_season") or {}
     videos: list[CollectionVideo] = []
     page_metadata: dict[str, tuple[str, str]] = {}
+    use_video_details = anchor_bvid in config.collection_detail_metadata_anchors()
     for section in season.get("sections", []) or []:
         for ep in section.get("episodes", []) or []:
             bvid = ep.get("bvid") or ""
@@ -121,7 +122,7 @@ def fetch_collection_videos(anchor_bvid: str, collection_name: str) -> list[Coll
             m = PART_RE.match(raw_part)
             if m:
                 part_date, yt_id = m.group(1), m.group(2)
-            elif bvid and P_PAGE_RE.fullmatch(raw_part.strip()):
+            elif bvid and (P_PAGE_RE.fullmatch(raw_part.strip()) or use_video_details):
                 if bvid not in page_metadata:
                     page_metadata[bvid] = _fetch_unformatted_page_metadata(bvid)
                 part_date, yt_id = page_metadata[bvid]

@@ -4,7 +4,7 @@
 
 ## 1. 项目是什么
 
-自动监控 B 站 5 个合集（直播/直播2/直播3/凛々咲/合集4，2026-10-25 快照为 660 个自家视频）里的 VTuber 歌枠投稿，抓取对应 YouTube 直播的评论区/简介中的时间戳歌单，清洗成规范格式后作为 B 站评论发布到视频下方，并附带源/发布双时间轴的飞书通知。附带两个附属任务：粉丝回复自动点赞、每日清洗复盘。
+自动监控 B 站 6 个合集（直播/直播2/直播3/凛々咲/合集4/直播5，2026-10-25 快照为 660 个自家视频）里的 VTuber 歌枠投稿，抓取对应 YouTube 直播的评论区/简介中的时间戳歌单，清洗成规范格式后作为 B 站评论发布到视频下方，并附带源/发布双时间轴的飞书通知。附带两个附属任务：粉丝回复自动点赞、每日清洗复盘。
 
 - 仓库：`https://github.com/Marica7731/yt-comment-automation`（public，master，无密钥；private.env 被 gitignore）
 - 生产：WDC VPS `/opt/yt-comment-automation`；WDC 每小时 dispatch GitHub Action 并跑 cache-only 清洗，Codex 增量心跳当前未启用，点赞由 WDC 独立自动执行（每 20 分钟），每日 22:00/04:00 做双链路审计。
@@ -20,7 +20,8 @@
 | 双链路审计 | 每日北京 22:00/04:00 | `dev/incremental_audit.py` + `dev/like_success_audit.py` | 对应日志与飞书 |
 
 - 运行时数据：`/opt/yt-comment-automation/data/`；飞书凭据：仅从 WDC `/opt/yt-comment-automation/private.env` 或进程环境读取 `FEISHU_APP_ID/FEISHU_APP_SECRET/MY_FEISHU_OPEN_ID`，常规通知使用 `yt-comment-automation`；验证通过的评论成功与实际点赞成功明细额外使用 `FEISHU_SUCCESS_APP_ID/FEISHU_SUCCESS_APP_SECRET/FEISHU_SUCCESS_UNION_ID` 发送给成功终态机器人；B 站 cookie：`private.env` 的 `BILI_COOKIE_FILE` 指向 `/opt/feishupy-vps-wdc-canary/runtime/biliup_cookies.json`；生产链只走 Codex 审核，不配置任何外部模型凭据，禁止读取旧 bridge。
-- `private.env` 其他项：`COLLECTION_NAMES=直播,直播2,直播3,凛々咲,合集4`、`IGNORE_BVIDS`（7 个无歌单/非完整歌单视频，逗号分隔）、`OWNER_MID=3546597260528367`。
+- `private.env` 其他项：`COLLECTION_NAMES=直播,直播2,直播3,凛々咲,合集4,直播5`、`IGNORE_BVIDS`（7 个无歌单/非完整歌单视频，逗号分隔）、`OWNER_MID=3546597260528367`。
+- 分P名称未包含日期和 YouTube ID 的合集，可在 `COLLECTION_DETAIL_METADATA_ANCHORS` 配置锚点，按视频详情的投稿日期和简介首行解析。
 - **所有 B 站 API 请求必须带 cookie**（裸请求 412，换 UA 没用）。
 - 本地对应仓库：`G:\codex-work\yt-comment-automation`。发布流程：本地改 → commit/push → WDC `git pull` → 实跑验证。
 

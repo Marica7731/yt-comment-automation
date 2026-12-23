@@ -98,6 +98,11 @@ def collection_names() -> list[str]:
     return [f"collection-{a}" for a in anchors]
 
 
+def collection_detail_metadata_anchors() -> set[str]:
+    """Collections whose unformatted video parts use video details for date and YouTube ID."""
+    return {a.strip() for a in get("COLLECTION_DETAIL_METADATA_ANCHORS").split(",") if a.strip()}
+
+
 def owner_mid() -> str:
     return get("OWNER_MID", "3546597260528367")
 
