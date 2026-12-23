@@ -249,7 +249,7 @@ _NON_SONG_TS_MARKERS = re.compile(
 )
 
 # 歌名/歌手分隔特征（时间戳行里出现这些才算"歌曲行"）
-_SONG_LINE_SEPARATORS = re.compile(r"[\/／|｜￤∣丨＠@]|\s-\s|\s–\s|\s-\s")
+_SONG_LINE_SEPARATORS = re.compile(r"[\/／|｜￤∣丨┊＠@]|\s-\s|\s–\s|\s-\s")
 
 # 感想句特征词：时间戳行去掉时间戳后若含这些 → 是感想不是歌名。
 # 只作用于"无歌手分隔符"的行（有 歌名/歌手 分隔的一定是歌名，感想不会这么写）。

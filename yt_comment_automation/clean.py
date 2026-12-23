@@ -46,6 +46,9 @@ def _unwrap_matched_cjk_edge_brackets(text: str) -> str:
 def normalize_text(text: str) -> str:
     value = (text or "").replace("\r\n", "\n").replace("\r", "\n")
     value = value.replace("\u00a0", " ").replace("\u200b", "")
+    # 变体选择符（VS15/VS16）只是呈现字形标记，永远不是内容；
+    # 「┊︎」这类分隔符带 VS16 时会污染分隔符识别（BV1cySnzqEmi）。
+    value = value.replace("\ufe0e", "").replace("\ufe0f", "")
     lines = []
     for line in value.split("\n"):
         cleaned = re.sub(r"[ \t]+", " ", line).strip()
@@ -128,14 +131,14 @@ def should_keep_inline_setlist_range_line(line: str) -> bool:
         return True
     # 1曲目 38:12~43:24「ガーネット／奥華子」
     if re.search(
-        r"^第?\s*\d{1,3}\s*(?:曲目|曲)\s*[：:\s\u3000]*\d{1,2}:\d{2}(?::\d{2})?\s*[~～〜\-－—–−]\s*\d{1,2}:\d{2}(?::\d{2})?\s*(?:[「『｢《〈【]|[\s\S]*[\/／|｜￤∣丨])[\s\S]+$",
+        r"^第?\s*\d{1,3}\s*(?:曲目|曲)\s*[：:\s\u3000]*\d{1,2}:\d{2}(?::\d{2})?\s*[~～〜\-－—–−]\s*\d{1,2}:\d{2}(?::\d{2})?\s*(?:[「『｢《〈【]|[\s\S]*[\/／|｜￤∣丨┊])[\s\S]+$",
         source,
     ):
         return True
     # 普通区间行：0:12:01 - 0:16:36 コネクト / ClariS（起止时间+歌名/歌手）
     # 必须整行保留——按时间戳切分会把歌名跟到结束时间上（BV1syaV6aEB1 全部错成结束时间）
     if re.search(
-        r"^\d{1,2}:\d{2}(?::\d{2})?\s*[~～〜\-－—–−]\s*\d{1,2}:\d{2}(?::\d{2})?\s*(?:[「『｢《〈【]|[\s\S]*[\/／|｜￤∣丨])[\s\S]+$",
+        r"^\d{1,2}:\d{2}(?::\d{2})?\s*[~～〜\-－—–−]\s*\d{1,2}:\d{2}(?::\d{2})?\s*(?:[「『｢《〈【]|[\s\S]*[\/／|｜￤∣丨┊])[\s\S]+$",
         source,
     ):
         return True
@@ -325,7 +328,7 @@ def normalize_duplicate_annotation_comparable(text: str) -> str:
     value = (text or "").normalize("NFKC") if hasattr(text, "normalize") else (text or "")
     value = re.sub(r"[“”‘’\"'`]", "", value)
     value = re.sub(r"[\s\u3000]+", "", value)
-    value = re.sub(r"[.．。｡、,，:：;；!！?？~～\-—–−_/／|｜￤∣丨]+", "", value)
+    value = re.sub(r"[.．。｡、,，:：;；!！?？~～\-—–−_/／|｜￤∣丨┊]+", "", value)
     return value.strip().lower()
 
 
@@ -552,7 +555,7 @@ def strip_unpaired_leading_ascii_quote(text: str) -> str:
 
 
 def clean_song_or_artist_part(text: str) -> str:
-    raw = text or ""
+    raw = (text or "").replace("\ufe0e", "").replace("\ufe0f", "")
     # 行首序号/环节标记不是标题符号，受保护标题也要先剥掉（`#17. Don't say "lazy"`）。
     t = strip_leading_song_index_marker(raw).strip()
     t = strip_leading_song_context_marker(t).strip()
@@ -572,13 +575,13 @@ def clean_song_or_artist_part(text: str) -> str:
     t = re.sub(r"[\]］]+$", "", t)
     # -ERROR 这类紧贴正文的连字符是歌名本体；后接空白/结尾时才当装饰剥离。
     t = re.sub(
-        r"^[\-—–−/／|｜￤∣丨:：;；]+(?![A-Za-z0-9ぁ-んァ-ヶ一-龯々〆〤])",
+        r"^[\-—–−/／|｜￤∣丨┊:：;；]+(?![A-Za-z0-9ぁ-んァ-ヶ一-龯々〆〤])",
         "",
         t,
     )
     # 歌名可合法以连字符收尾（如 RADWIMPS《夕星-ゆうづつ-》）；只有空格后的连字符按装饰剥离。
     t = re.sub(r"(?<=\s)[\-—–−]+$", "", t)
-    t = re.sub(r"[/／|｜￤∣丨:：;；]+$", "", t)
+    t = re.sub(r"[/／|｜￤∣丨┊:：;；]+$", "", t)
     t = t.strip()
     t = strip_trailing_year_annotation(t)
     return strip_trailing_visual_decorations(strip_loose_edge_title_quotes(t))
@@ -643,6 +646,7 @@ def _find_loose_song_artist_delimiter_index(text: str) -> int:
     ascii_slash: list[int] = []
     fullwidth_slash: list[int] = []
     pipe: list[int] = []
+    column_divider: list[int] = []
     for i, ch in enumerate(source):
         if ch in _FULLWIDTH_BRACKETS_OPEN:
             depth += 1
@@ -659,8 +663,15 @@ def _find_loose_song_artist_delimiter_index(text: str) -> int:
         if ch == "／":
             fullwidth_slash.append(i)
             continue
-        if ch in "|｜￤∣丨":
+        if ch == "┊":
+            column_divider.append(i)
+            continue
+        if ch in "|｜￤∣丨┊":
             pipe.append(i)
+    # ┊ 是歌单惯用的栏位分隔装饰符，几乎不会出现在歌名/歌手本体内；
+    # 歌手字段常含 /（AC/DC、神田 沙也加/稲葉 菜月），斜杠优先级会让 ┊ 行拆错位（BV1cySnzqEmi）。
+    if column_divider:
+        return column_divider[0]
     if ascii_slash:
         return ascii_slash[0]
     if pipe:
@@ -707,7 +718,7 @@ def _clean_artist_with_optional_metadata(text: str) -> str:
     # setlist 常在歌手后用 `/ アニメ …`、`/ 初星学園` 标注出处；
     # 这些是作品/系列元数据，不是歌手名。
     raw = _ARTIST_WORK_METADATA_RE.split(raw, maxsplit=1)[0].strip()
-    pipe_matches = _find_spaced_delimiters_outside_brackets(raw, "|｜￤∣丨")
+    pipe_matches = _find_spaced_delimiters_outside_brackets(raw, "|｜￤∣丨┊")
     if not pipe_matches:
         return _clean_artist_part(raw)
     first_pipe = pipe_matches[0]
@@ -749,7 +760,7 @@ def extract_song_artist_core(text: str) -> Optional[dict]:
             return {"song": song, "artist": artist}
 
     # 空格分隔的 /、｜、|（括号外）
-    spaced = _find_spaced_delimiters_outside_brackets(raw, "/／|｜￤∣丨")
+    spaced = _find_spaced_delimiters_outside_brackets(raw, "/／|｜￤∣丨┊")
     if spaced:
         first = spaced[0]
         song = clean_song_or_artist_part(raw[: first["index"]])
@@ -758,7 +769,7 @@ def extract_song_artist_core(text: str) -> Optional[dict]:
             return {"song": song, "artist": artist}
 
     # 前后都有空格的分隔符，贪婪左侧
-    m = re.match(r"^(.+)\s+[\/／|｜￤∣丨]\s+(.+)$", raw)
+    m = re.match(r"^(.+)\s+[\/／|｜￤∣丨┊]\s+(.+)$", raw)
     if m:
         song = clean_song_or_artist_part(m.group(1))
         artist = _clean_artist_with_optional_metadata(m.group(2))
@@ -1055,7 +1066,7 @@ _NON_SONG_SECTION_MARKER_RE = re.compile(
 def normalize_section_marker_text(text: str) -> str:
     value = strip_trailing_visual_decorations(strip_weird_leading_chars(text or ""))
     value = unicodedata.normalize("NFKC", value)
-    value = re.sub(r"[\s　_\-—–−/／|｜￤∣丨:：;；,，.。!！?？~～・･]+", "", value)
+    value = re.sub(r"[\s　_\-—–−/／|｜￤∣丨┊:：;；,，.。!！?？~～・･]+", "", value)
     return value.strip().lower()
 
 
@@ -1457,7 +1468,44 @@ def _normalize_loose_comparable_text(text: str) -> str:
     return value.strip().lower()
 
 
+_TRAILING_ELLIPSIS_RE = re.compile(r"(?:\.{2,}|…|⋯)+\s*$")
+
+
+def _drop_truncated_same_timestamp_variants(items: list[ParsedSong]) -> list[ParsedSong]:
+    """同一时间戳下丢弃被截断的歌名变体。
+
+    B 站简介常在转载时被截断（BV1cySnzqEmi：0:46:46 可愛くなりた...），
+    与完整简介中同一首歌的完整歌名同时入列时，截断行只应以完整行为准。
+    仅当截断行（以省略号结尾）去掉省略号后是同组另一条歌名的前缀时才丢弃，
+    保守处理，不动其他形态的重复。
+    """
+    by_ts: dict[int, list[int]] = {}
+    for idx, item in enumerate(items):
+        if item.timestamp_seconds is not None:
+            by_ts.setdefault(item.timestamp_seconds, []).append(idx)
+    drop: set[int] = set()
+    for idxs in by_ts.values():
+        if len(idxs) < 2:
+            continue
+        for a in idxs:
+            song_a = (items[a].song or "").strip()
+            if not _TRAILING_ELLIPSIS_RE.search(song_a):
+                continue
+            stem_a = _TRAILING_ELLIPSIS_RE.sub("", song_a).strip()
+            if not stem_a:
+                continue
+            for b in idxs:
+                if b == a or b in drop:
+                    continue
+                song_b = _normalize_loose_comparable_text(items[b].song or "")
+                if song_b and song_b.startswith(_normalize_loose_comparable_text(stem_a)):
+                    drop.add(a)
+                    break
+    return [item for idx, item in enumerate(items) if idx not in drop]
+
+
 def dedupe_song_items_by_timestamp_and_identity(items: list[ParsedSong]) -> list[ParsedSong]:
+    items = _drop_truncated_same_timestamp_variants(items)
     seen: set[str] = set()
     result: list[ParsedSong] = []
     for item in items:

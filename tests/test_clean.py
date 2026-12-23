@@ -740,3 +740,38 @@ def test_official_trailing_star_in_title_is_preserved():
     )
     assert parsed is not None
     assert (parsed.song, parsed.artist) == ("粛清!!ロリ神レクイエム☆", "しぐれうい")
+
+
+def test_column_divider_separator_u250a_splits_song_and_artist():
+    """BV1cySnzqEmi：简介歌单用 ┊︎（U+250A + VS16）分隔歌名与歌手，
+    此前 ┊ 不在分隔符字符类里，整行进歌名字段：
+    超长行被 is_junk_song_title 误删（可愛くなりたい/ヒロイン育成計画），
+    歌手含 / 时拆错位（雪だるまつくろう）。"""
+    parsed = clean.parse_song_line_after_timestamp("0:13:17 タイムマシン┊︎1640mP")
+    assert parsed is not None
+    assert (parsed.song, parsed.artist) == ("タイムマシン", "1640mP")
+
+    # 歌手字段含 / 时 ┊ 优先于 /（AC/DC、多人歌手）
+    parsed_multi = clean.parse_song_line_after_timestamp(
+        "3:09:36 雪だるまつくろう┊︎神田 沙也加/稲葉 菜月/諸星 すみれ"
+    )
+    assert parsed_multi is not None
+    assert parsed_multi.song == "雪だるまつくろう"
+    assert "沙也加" in parsed_multi.artist and "稲葉" in parsed_multi.artist
+
+
+def test_truncated_same_timestamp_variant_is_dropped():
+    """B 站简介截断行（0:46:46 可愛くなりた...）与完整简介同曲完整行并存时，
+    去重应保留完整行、丢弃截断变体。"""
+    source = (
+        "0:46:46 可愛くなりたい feat. 瀬戸口雛×涼海ひより (CV:麻倉もも・水瀬いのり)┊︎HoneyWorks\n"
+        "0:59:05 ヒロイン育成計画 feat. 涼海ひより(CV:水瀬いのり)┊︎HoneyWorks\n"
+        "0:46:46 可愛くなりた..."
+    )
+    items = clean.dedupe_song_items_by_timestamp_and_identity(
+        clean.extract_plain_songs_from_source_timeline(source)
+    )
+    songs = [item.song for item in items]
+    assert any(song.startswith("可愛くなりたい") for song in songs)
+    assert not any(song.endswith("...") for song in songs)
+    assert any(song.startswith("ヒロイン育成計画") for song in songs)
