@@ -219,7 +219,7 @@ def approve_comment(
     note: str = "",
 ) -> dict[str, Any]:
     """保存 Codex 审核通过的评论内容；此处不执行网络发布。"""
-    cleaned = [m.strip() for m in messages if m and m.strip()]
+    cleaned = [clean.normalize_approved_song_title_aliases(m.strip()) for m in messages if m and m.strip()]
     if not cleaned:
         raise ValueError("审核通过的评论内容为空")
     item = load_comment(bvid, data_dir)

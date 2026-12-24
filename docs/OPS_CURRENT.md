@@ -61,7 +61,12 @@ is publishable. A structured SETLIST is sufficient
 context to identify its rows as songs; missing artist is not a blocker. Apply
 timestamp rules per song: retain a start/end range when both are present and
 retain only the start when that is all the source provides. Omit an uncertain
-individual row and continue with the confirmed rows.
+individual row and continue with the confirmed rows. Before approval, review
+individual titles and artist attribution instead of copying the draft verbatim.
+A product/CM name or related CM song does not prove the performed song: omit
+that unresolved row, note the reason and preserve the rest. R20 shares an
+exact verified song+artist alias between parsing, formatting and approval;
+never infer a global punctuation rule or an unverified song identity.
 
 Publication still uses `review_cli approve --messages-file` followed by
 `review_cli apply`; success requires `verification.ok=true` and a live Bilibili

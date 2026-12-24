@@ -775,3 +775,63 @@ def test_truncated_same_timestamp_variant_is_dropped():
     assert any(song.startswith("可愛くなりたい") for song in songs)
     assert not any(song.endswith("...") for song in songs)
     assert any(song.startswith("ヒロイン育成計画") for song in songs)
+
+def test_r20_parser_and_formatter_preserve_range_and_hyphenated_titles():
+    items = clean.extract_plain_songs_from_source_timeline(
+        "0:17:42-0:21:31 G-行為 / RADWIMPS\n"
+        "0:21:40 D-tecnoLife / UVERworld"
+    )
+    items.sort(key=lambda it: it.timestamp_seconds)
+    assert [(it.song, it.artist) for it in items] == [
+        ("G行為", "RADWIMPS"), ("D-tecnoLife", "UVERworld")
+    ]
+    assert items[0].timestamp_seconds == 1062
+    assert items[0].timestamp_end_seconds == 1291
+    assert clean.format_song_items(items, include_timestamps=True) == (
+        "0:17:42-0:21:31 01. G行為 - RADWIMPS\n"
+        "0:21:40 02. D-tecnoLife - UVERworld"
+    )
+
+
+def test_r20_review_message_only_changes_exact_song_artist_field():
+    source = (
+        "P1\r\n0:17:42 03. G-行為 - RADWIMPS\r\n"
+        "0:22:00-0:24:00 04. G-行為 - RADWIMPS\r\n"
+        "0:25:00 05. G-行為 - Another Artist\r\n"
+        "0:26:00 06. G-行為\r\n"
+        "0:27:00 07. G-行為 (Live) - RADWIMPS\r\n"
+        "0:28:00 08. D-tecnoLife - UVERworld\r\n"
+        "0:29:00 09. 三ツ矢サイダー - Aqua Timez\r\n"
+        "Note: G-行為 - RADWIMPS\r\n"
+    )
+    expected = source.replace("03. G-行為 - RADWIMPS", "03. G行為 - RADWIMPS").replace(
+        "04. G-行為 - RADWIMPS", "04. G行為 - RADWIMPS"
+    )
+    assert clean.normalize_approved_song_title_aliases(source) == expected
+    assert clean.normalize_approved_song_title_aliases(expected) == expected
+
+
+def test_r20_review_alias_accepts_valid_short_and_mixed_ranges_only():
+    valid = [
+        "38:12-43:24 03. G-行為 - RADWIMPS",
+        "38:12 03. G-行為 - RADWIMPS",
+        "8:12 03. G-行為 - RADWIMPS",
+        "59:12 - 1:00:24 03. G-行為 - RADWIMPS",
+        "0:38:12 - 43:24 03. G-行為 - RADWIMPS",
+        "\t38:12\t- 43:24\t03.  G-行為  -  RADWIMPS \t",
+    ]
+    invalid_or_unrelated = [
+        "99:12 03. G-行為 - RADWIMPS",
+        "38:72 03. G-行為 - RADWIMPS",
+        "0:17:99 03. G-行為 - RADWIMPS",
+        "38:12-43:72 03. G-行為 - RADWIMPS",
+        "0:66:11 03. G-行為 - RADWIMPS",
+        "38:12 03. G-行為 - Other Artist",
+        "38:12 03. G-行為 (Live) - RADWIMPS",
+        "38:12 03. D-tecnoLife - UVERworld",
+        "38:12 03. 三ツ矢サイダー - Aqua Timez",
+    ]
+    source = "\r\n".join(valid + invalid_or_unrelated)
+    expected = "\r\n".join([row.replace("G-行為", "G行為") for row in valid] + invalid_or_unrelated)
+    assert clean.normalize_approved_song_title_aliases(source) == expected
+    assert clean.normalize_approved_song_title_aliases(expected) == expected

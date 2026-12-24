@@ -127,3 +127,15 @@ def test_rule_fullwidth_bracket_numeral():
     """R03：全角括号序号剥离。"""
     parsed = rules.apply_song_cleanup("〔10〕 JANE DOE")
     assert "JANE DOE" in parsed
+
+def test_r20_verified_title_alias_is_exact():
+    assert rules.normalize_verified_song_title("G-行為", "RADWIMPS") == "G行為"
+    for song, artist in [
+        ("G-行為", "other"), ("G-行為", None), ("G行為", "RADWIMPS"),
+        ("G-行為 (Live)", "RADWIMPS"), ("G-行為別版", "RADWIMPS"),
+        ("G-行為", "RADWIMPS feat. other"), ("G-行為", "radwimps"),
+        ("G-行為", "RADWIMPS cover"), ("G-行為", ""),
+        ("G-行為", "RADWIMPSさん"), ("G–行為", "RADWIMPS"),
+        ("三ツ矢サイダー", "Aqua Timez"), ("D-tecnoLife", "UVERworld"),
+    ]:
+        assert rules.normalize_verified_song_title(song, artist) == song

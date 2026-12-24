@@ -12,7 +12,7 @@ from typing import Optional
 
 from .rules import apply_song_cleanup as apply_unified_rules  # noqa: F401
 from .rules import has_protected_title as rules_has_protected_title  # noqa: F401
-from .rules import is_numbered_yawn_marker
+from .rules import is_numbered_yawn_marker, normalize_verified_song_title
 
 # ---------- 基础文本规整 ----------
 
@@ -1253,13 +1253,14 @@ def _normalize_artist_display(items: list[ParsedSong]) -> list[ParsedSong]:
     normalized = []
     for item in items:
         artist = item.artist
+        song = normalize_verified_song_title(item.song, artist)
         if item.song.strip() == "シカせんべいのうた":
             match = character_voice.match(artist or "")
             if match:
                 artist = f"{match.group(1).strip()}, {match.group(2).strip()}"
-        if artist != item.artist:
+        if artist != item.artist or song != item.song:
             item = ParsedSong(
-                item.song,
+                song,
                 artist,
                 item.timestamp_label,
                 item.timestamp_seconds,
@@ -1557,6 +1558,29 @@ def format_timestamp_for_output(
     return start
 
 
+# Canonical review row, including an optional range; the original punctuation,
+# timestamps, numbering, whitespace and all unrelated lines stay unchanged.
+_REVIEW_ALIAS_TIMESTAMP = r"(?:\d+:[0-5]\d:[0-5]\d|[0-5]?\d:[0-5]\d)"
+_REVIEW_ALIAS_ROW = re.compile(
+    rf"(?m)^(?P<prefix>[ \t]*{_REVIEW_ALIAS_TIMESTAMP}"
+    rf"(?:[ \t]*-[ \t]*{_REVIEW_ALIAS_TIMESTAMP})?[ \t]+"
+    r"(?:\d{1,3}\.[ \t]+)?)"
+    r"(?P<song>[^\r\n]+?)(?P<separator>[ \t]+-[ \t]+)"
+    r"(?P<artist>[^\r\n]+?)(?P<suffix>[ \t]*\r?)$"
+)
+
+
+def normalize_approved_song_title_aliases(message: str) -> str:
+    # Apply only exact R20 aliases to canonical reviewed timestamp rows.
+    def replacement(match: re.Match) -> str:
+        song = normalize_verified_song_title(match["song"], match["artist"])
+        if song == match["song"]:
+            return match[0]
+        return match["prefix"] + song + match["separator"] + match["artist"] + match["suffix"]
+
+    return _REVIEW_ALIAS_ROW.sub(replacement, message)
+
+
 def format_song_items(items: list[ParsedSong], include_timestamps: bool = False) -> str:
     if not items:
         return ""
@@ -1576,10 +1600,11 @@ def format_song_items(items: list[ParsedSong], include_timestamps: bool = False)
     )
     lines = []
     for idx, item in enumerate(ordered, 1):
+        song = normalize_verified_song_title(item.song, item.artist)
         if item.artist:
-            line = f"{str(idx).zfill(width)}. {item.song} - {item.artist}"
+            line = f"{str(idx).zfill(width)}. {song} - {item.artist}"
         else:
-            line = f"{str(idx).zfill(width)}. {item.song}"
+            line = f"{str(idx).zfill(width)}. {song}"
         if include_timestamps:
             ts = format_timestamp_for_output(
                 item.timestamp_label, item.timestamp_seconds, force_hours, item.timestamp_end_seconds

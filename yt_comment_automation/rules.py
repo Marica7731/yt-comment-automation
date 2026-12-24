@@ -8,6 +8,15 @@ from __future__ import annotations
 
 import re
 
+# R20: verified official title corrections. Exact song + credited artist only.
+# Evidence: https://radwimps.jp/music/7939/ (official discography).
+VERIFIED_SONG_TITLE_ALIASES = {("G-行為", "RADWIMPS"): "G行為"}
+
+
+def normalize_verified_song_title(song: str, artist: str | None) -> str:
+    # Only an explicitly proven same-work title; never infer an artist.
+    return VERIFIED_SONG_TITLE_ALIASES.get((song, artist), song)
+
 # --- R01 / R10 全角数字/字母转半角 ---
 FULLWIDTH_DIGITS_RE = re.compile(r"[０-９]")
 

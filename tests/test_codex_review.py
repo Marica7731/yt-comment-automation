@@ -1652,3 +1652,27 @@ def test_republish_corrected_allows_consecutive_explicit_corrections(tmp_path: P
     assert result["correction_count"] == 2
     assert result["previous_rpids"] == ["older-rpid", "current-rpid"]
     assert result["deleted_rpids"] == ["older-rpid", "current-rpid"]
+
+def test_r20_actual_approve_cli_uses_rule_without_publishing(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    # This is the actual approval module entrypoint against an isolated local queue.
+    bvid = "BV1AliasFixture"
+    raw = "0:17:42 03. G-行為 - RADWIMPS\n0:22:00 04. D-tecnoLife - UVERworld"
+    review.queue_comment({"bvid": bvid, "draft_messages": [raw]}, tmp_path)
+    messages = tmp_path / "fixture-messages.json"
+    messages.write_text(json.dumps([raw], ensure_ascii=False), encoding="utf-8")
+    env = dict(os.environ, DATA_DIR=str(tmp_path))
+    result = subprocess.run(
+        [sys.executable, "-m", "yt_comment_automation.review_cli", "approve",
+         "--bvid", bvid, "--messages-file", str(messages), "--reviewer", "offline-test"],
+        env=env, capture_output=True, text=True, check=True,
+    )
+    assert json.loads(result.stdout)["status"] == "approved"
+    stored = review.load_comment(bvid, tmp_path)
+    assert stored["draft_messages"] == [raw]
+    assert stored["approved_messages"] == [raw.replace("G-行為", "G行為")]
+    assert stored["song_count"] == 2
+    assert not stored.get("rpids")
