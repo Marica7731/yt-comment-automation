@@ -871,3 +871,40 @@ def test_whole_comment_section_replacement_triggers_review():
     assert change["whole_section_changed"] is True
     assert "comment_section_changed" in change["review_reasons"]
     assert change["review_required"] is True
+
+
+def test_exact_archive_precedes_valid_raw_setlist(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    cache_dir = data_dir / "yt_raw"
+    cache_dir.mkdir(parents=True)
+    yt_id = "abcdefghijk"
+    video = collections.CollectionVideo(
+        collection="test", section="test", bvid="BV1ArchivePriority",
+        title="test", part_date="2026-12-23", yt_id=yt_id,
+    )
+    raw = {"description": "0:01:00 01. Alpha / Artist A\n0:02:00 02. Beta / Artist B", "comments": []}
+    assert pipeline._is_songlist_comment(raw["description"])
+    monkeypatch.setenv("YOUTUBE_FETCH_MODE", "cache_only")
+    monkeypatch.setattr(pipeline.bili_comment, "load_cookie_map", lambda: {})
+    monkeypatch.setattr(pipeline.bili_comment, "find_own_comment", lambda *args: None)
+    monkeypatch.setattr(pipeline, "_fetch_bili_video_info", lambda *args: (yt_id, "", []))
+    monkeypatch.setattr(pipeline.yt_fetch, "fetch_youtube_raw", lambda *args, **kwargs: raw)
+    monkeypatch.setattr(pipeline.config, "ignore_bvids", lambda: set())
+    root = tmp_path / "archive"
+    folder = root / "songlists" / "2026-12-23"
+    folder.mkdir(parents=True)
+    (folder / "archive.md").write_text(
+        "文件名：archive [abcdefghijk].md\n\n## 起止时间版索引\n\n" 
+        "```text\n0:01:00 ~ 0:01:45 01. Alpha / Artist A\n0:02:00 ~ 0:02:45 02. Beta / Artist B\n```\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("SONG_SERCH_LYRICS_ROOT", str(root))
+    monkeypatch.setattr(pipeline.songlist_archive, "ensure_fresh", lambda *args: None)
+    result = pipeline.process_video(video, cache_dir, dry_run=False)
+    assert result.status == "needs_codex_review"
+    assert result.source == "song_serch_lyrics"
+    item = pipeline.review.load_comment(video.bvid, data_dir)
+    assert item["draft_messages"] == ["0:01:00-0:01:45 01. Alpha - Artist A\n0:02:00-0:02:45 02. Beta - Artist B"]
+    assert raw["description"] in item["source_text"]
+    assert "song_serch_lyrics" in item["source_text"]
+    assert item["status"] == "pending"

@@ -825,6 +825,26 @@ def process_video(video: collections.CollectionVideo, cache_dir: Path, dry_run: 
             review_parts.append(source_line)
     review_source_text = "\n\n---\n\n".join(review_parts)
 
+    # Owner-approved canonical source: exact archive before extracted setlists.
+    # Raw source remains attached for comparison; preserve existing posting gates.
+    if not dry_run:
+        archive = _archive_draft_or_none(yt_id)
+        if archive:
+            if upgrade_mode:
+                existing_count = _count_own_songlist_lines(existing.message) if existing else 0
+                if archive.song_count <= existing_count or archive.song_count < UPGRADE_THRESHOLD:
+                    result.status = "already_posted"
+                    result.detail = f"archive {archive.song_count} vs existing {existing_count}; retain existing comment"
+                    return result
+            source_text = review_source_text + archive.review_addendum(
+                prefix_empty=not review_source_text.strip()
+            )
+            return _queue_codex_review(
+                result, archive.messages, [], source_text, archive.source,
+                upgrade_mode, existing_rpid, cache_dir.parent,
+                song_count=archive.song_count,
+            )
+
     # 4. 本地规则清洗（两个简介一并参与，结果只作为 Codex 审核草稿）
     local_source_text = description + ("\n" + desc if desc else "")
 
@@ -839,27 +859,6 @@ def process_video(video: collections.CollectionVideo, cache_dir: Path, dry_run: 
         if not songlist_comments:
             desc_ts_seconds = len(re.findall(r"\d{1,2}:\d{2}:\d{2}", local_source_text or ""))
             if desc_ts_seconds < 2:
-                if not dry_run:
-                    # song_serch_lyrics 归档检测：评论区与简介都没有结构化来源时，
-                    # 用户归档歌单（按 yt_id 命中）可以作为审核草稿来源。
-                    archive = _archive_draft_or_none(result.yt_id)
-                    if archive:
-                        source_text = archive.review_addendum(not review_source_text.strip())
-                        logger.info(
-                            "[%s] 命中 song_serch_lyrics 归档草稿（%d 首, %s）",
-                            video.bvid, archive.song_count, archive.label,
-                        )
-                        return _queue_codex_review(
-                            result,
-                            archive.messages,
-                            [],
-                            source_text,
-                            archive.source,
-                            upgrade_mode,
-                            existing_rpid,
-                            cache_dir.parent,
-                            song_count=archive.song_count,
-                        )
                 if not dry_run and review_source_text.strip():
                     return _queue_codex_review(
                         result,
@@ -900,27 +899,7 @@ def process_video(video: collections.CollectionVideo, cache_dir: Path, dry_run: 
     result.song_count = len(items)
     result.source = source
 
-    # 6b. 无歌曲
-    if not dry_run and not items:
-        # 本地清洗全失败时同样先查 song_serch_lyrics 归档，再退回空草稿入队。
-        archive = _archive_draft_or_none(result.yt_id)
-        if archive:
-            source_text = archive.review_addendum(not review_source_text.strip())
-            logger.info(
-                "[%s] 命中 song_serch_lyrics 归档草稿（%d 首, %s）",
-                video.bvid, archive.song_count, archive.label,
-            )
-            return _queue_codex_review(
-                result,
-                archive.messages,
-                [],
-                source_text,
-                archive.source,
-                upgrade_mode,
-                existing_rpid,
-                cache_dir.parent,
-                song_count=archive.song_count,
-            )
+    # 6b. No structured songs; archive was already checked above.
     if not dry_run and not items and review_source_text.strip():
         return _queue_codex_review(
             result,

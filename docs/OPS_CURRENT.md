@@ -56,7 +56,7 @@ For candidates backed by Action data, the Codex++ harness must inspect the
 matching video in the actual `latest.json` and `previous.json`, not only hashes,
 counts, or summaries. If a per-video Action failure creates an archive-only
 candidate, inspect that failure and the exact YouTube-ID-matched archive section;
-do not claim same-round JSON is available. Only a verified structured song list
+do not claim same-round JSON is available. When both sources exist, use the exact YouTube-ID-matched user archive as the canonical setlist; retain its range index and use Action JSON as supporting evidence. Only a verified structured song list
 is publishable. A structured SETLIST is sufficient
 context to identify its rows as songs; missing artist is not a blocker. Apply
 timestamp rules per song: retain a start/end range when both are present and
