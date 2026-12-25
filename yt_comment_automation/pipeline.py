@@ -560,6 +560,47 @@ def _archive_draft_or_none(yt_id: str) -> Optional[songlist_archive.ArchiveDraft
         return None
 
 
+def _auto_publish_archive(result, archive, cookies, pages, data_dir):
+    """User-approved deterministic archive lane; no AI; never upgrade/repost."""
+    try:
+        prior = review.load_comment(result.bvid, data_dir)
+    except FileNotFoundError:
+        prior = {}
+    if prior.get("status") in review.NON_REQUEUE_STATUSES or prior.get("existing_rpid") or prior.get("upgrade_mode") or prior.get("rpids"):
+        result.status = "preserved_review_state"
+        result.detail = "archive auto: existing state preserved"
+        return result
+    try:
+        owner = config.owner_mid()
+        if str(cookies.get("DedeUserID", "")) != owner or bili_comment.get_video_owner_mid(result.bvid, cookies) != owner:
+            raise RuntimeError("owner binding failed")
+        comments = bili_comment.list_comments(result.bvid, cookies)
+        if len(comments) >= 60 or any(c.mid == owner for c in comments):
+            raise RuntimeError("existing or incomplete own-comment check")
+        messages = review._group_messages_by_pages(archive.messages, pages)
+        queued = _queue_codex_review(result, messages, [], archive.review_addendum(prefix_empty=True),
+                                     archive.source, False, "", data_dir, song_count=archive.song_count)
+        if queued.status != "needs_codex_review":
+            return queued
+        saved = review.load_comment(result.bvid, data_dir)
+        if saved.get("status") != "pending" or saved.get("source") != archive.source or saved.get("yt_id") != result.yt_id or saved.get("draft_messages") != messages:
+            raise RuntimeError("archive queue changed")
+        review.approve_comment(result.bvid, messages, data_dir=data_dir, reviewer="archive-auto",
+                               note="Owner 2026-12-25: exact archive automatic publication; no AI; range index preferred.", normalize_aliases=False)
+        applied = review.apply_comment(result.bvid, data_dir=data_dir)
+        result.status = "archive_auto_applied" if applied.get("status") == "applied" and (applied.get("verification") or {}).get("ok") is True else "archive_auto_hold"
+        result.detail = f"archive auto: {applied.get('status')}; verification={bool((applied.get('verification') or {}).get('ok'))}"
+        result.song_count = int(applied.get("song_count") or archive.song_count)
+        result.source = archive.source
+        return result
+    except Exception as err:
+        result.status = "archive_auto_hold"
+        result.error = str(err)
+        result.detail = "archive auto: guarded failure; no automatic retry of approved/applying/ambiguous write"
+        logger.warning("[%s] %s: %s", result.bvid, result.detail, err)
+        return result
+
+
 def _notify_yt_fetch_failure_once(
     video: VideoResult,
     error: str,
@@ -606,7 +647,7 @@ def _notify_yt_fetch_failure_once(
         logger.warning("[%s] 飞书 YouTube 抓取失败通知失败: %s", video.bvid, notify_err)
 
 
-def process_video(video: collections.CollectionVideo, cache_dir: Path, dry_run: bool) -> VideoResult:
+def process_video(video: collections.CollectionVideo, cache_dir: Path, dry_run: bool, *, archive_only: bool = False) -> VideoResult:
     result = VideoResult(
         bvid=video.bvid,
         yt_id=video.yt_id,
@@ -677,6 +718,28 @@ def process_video(video: collections.CollectionVideo, cache_dir: Path, dry_run: 
     result.yt_id = yt_id
     # 简介提取「主播 + 原标题」，随成功通知发送
     result.desc_profile = notify.extract_desc_profile(desc)
+    # Exact owner archive has priority and does not depend on YouTube JSON/AI.
+    # Explicit enable only in the existing locked WDC scheduler.
+    if not dry_run and not upgrade_mode and config.get("ARCHIVE_AUTO_PUBLISH", "0") == "1":
+        root = config.song_serch_lyrics_root()
+        if root:
+            songlist_archive.ensure_fresh(root)
+            if yt_id in songlist_archive.auto_available_ids(root):
+                archive = None
+                if desc_url_id == yt_id and pages and all(int(p.get("duration") or 0) > 0 for p in pages):
+                    archive = songlist_archive.auto_draft(root, yt_id, sum(int(p["duration"]) for p in pages))
+                if not archive:
+                    result.status = "archive_auto_hold"
+                    result.detail = "exact archive found but identity, timing or index integrity is unverified; no post"
+                    return result
+                applied = _auto_publish_archive(result, archive, cookies, pages, cache_dir.parent)
+                if applied.status == "archive_auto_applied":
+                    youtube_cache_sync.mark_processed(cache_dir.parent, yt_id)
+                return applied
+    if archive_only:
+        result.status = "archive_auto_hold"
+        result.detail = "exact archive candidate not eligible for automatic publish; never consume old Action JSON"
+        return result
     if upgrade_mode:
         # 已发布视频不在 Action 常规目标里；记账让 due_targets 把它加回来，
         # 否则 cache_only 下只能读到永不刷新的缓存，升级复查形同虚设。
@@ -1056,6 +1119,7 @@ def run_pipeline(
             if config.in_codex_scope(v.bvid, part_date=v.part_date)
         ]
 
+    archive_only_bvids = set()
     if config.get("YOUTUBE_FETCH_MODE", "auto").lower() == "cache_only":
         action_targets = youtube_cache_sync.action_round_targets(data_dir)
         if action_targets is not None:
@@ -1067,6 +1131,14 @@ def run_pipeline(
                     ", ".join(f"{video.bvid}({video.yt_id})" for video in deferred),
                 )
             candidates = [video for video in candidates if video.yt_id in action_targets]
+            if not dry_run and config.get("ARCHIVE_AUTO_PUBLISH", "0") == "1" and config.song_serch_lyrics_root():
+                root = config.song_serch_lyrics_root()
+                songlist_archive.ensure_fresh(root)
+                archive_ids = songlist_archive.auto_available_ids(root)
+                for video in deferred:
+                    if video.yt_id in archive_ids:
+                        candidates.append(video)
+                        archive_only_bvids.add(video.bvid)
     candidates.sort(key=lambda v: v.part_date, reverse=True)
     if limit > 0:
         candidates = candidates[:limit]
@@ -1075,10 +1147,13 @@ def run_pipeline(
     results: list[VideoResult] = []
     for idx, video in enumerate(candidates, 1):
         logger.info("[%d/%d] 处理 %s (%s)", idx, len(candidates), video.bvid, video.part_date)
-        result = process_video(video, cache_dir, dry_run)
+        if video.bvid in archive_only_bvids:
+            result = process_video(video, cache_dir, dry_run, archive_only=True)
+        else:
+            result = process_video(video, cache_dir, dry_run)
         results.append(result)
         logger.info("  → %s (%d 首, %s)", result.status, result.song_count, result.detail or result.error)
-        if result.status in {"posted", "ignored", "already_posted"} and not dry_run:
+        if result.status in {"posted", "ignored", "already_posted", "archive_auto_applied"} and not dry_run:
             posted.add(result.bvid)
             # 立即落盘：防止本轮后续处理崩溃（如 YouTube/B站接口异常）导致
             # save_processed 不执行，下轮 cron 重新发布同一视频（重复评论事故）

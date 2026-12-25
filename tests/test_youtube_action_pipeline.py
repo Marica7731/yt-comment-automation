@@ -908,3 +908,52 @@ def test_exact_archive_precedes_valid_raw_setlist(tmp_path, monkeypatch):
     assert raw["description"] in item["source_text"]
     assert "song_serch_lyrics" in item["source_text"]
     assert item["status"] == "pending"
+
+def test_archive_auto_publishes_without_raw_or_ai(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    cache_dir = data_dir / "yt_raw"
+    cache_dir.mkdir(parents=True)
+    yt_id = "abcdefghijk"
+    video = collections.CollectionVideo(collection="test", section="test", bvid="BV1ArchivePriority",
+                                        title="test", part_date="2026-12-23", yt_id=yt_id)
+    root = tmp_path / "archive"
+    folder = root / "songlists" / "range"
+    folder.mkdir(parents=True)
+    (folder / "archive.md").write_text("文件名：archive [abcdefghijk].md\n## 起止时间版索引\n\x60\x60\x60text\n0:01:00 ~ 0:01:45 01. Alpha / Artist A\n0:02:00 02. Beta / Artist B\n\x60\x60\x60\n", encoding="utf-8")
+    monkeypatch.setenv("SONG_SERCH_LYRICS_ROOT", str(root))
+    monkeypatch.setenv("ARCHIVE_AUTO_PUBLISH", "1")
+    monkeypatch.setattr(pipeline.bili_comment, "load_cookie_map", lambda: {"DedeUserID": pipeline.config.owner_mid()})
+    monkeypatch.setattr(pipeline.bili_comment, "find_own_comment", lambda *args: None)
+    monkeypatch.setattr(pipeline.bili_comment, "list_comments", lambda *args: [])
+    monkeypatch.setattr(pipeline.bili_comment, "get_video_owner_mid", lambda *args: pipeline.config.owner_mid())
+    monkeypatch.setattr(pipeline, "_fetch_bili_video_info", lambda *args: (yt_id, "", [{"page":1,"duration":180}]))
+    monkeypatch.setattr(pipeline.config, "ignore_bvids", lambda: set())
+    monkeypatch.setattr(pipeline.songlist_archive, "ensure_fresh", lambda *args: None)
+    def no_raw(*args, **kwargs):
+        raise AssertionError("archive should not fetch YouTube raw")
+    monkeypatch.setattr(pipeline.yt_fetch, "fetch_youtube_raw", no_raw)
+    calls = []
+    def apply(bvid, data_dir):
+        item = pipeline.review.load_comment(bvid, data_dir)
+        assert item["status"] == "approved" and item["reviewer"] == "archive-auto"
+        assert item["approved_messages"] == ["0:01:00-0:01:45 01. Alpha - Artist A\n0:02:00 02. Beta - Artist B"]
+        calls.append(bvid)
+        return {"status":"applied","verification":{"ok":True},"song_count":2}
+    monkeypatch.setattr(pipeline.review, "apply_comment", apply)
+    result = pipeline.process_video(video, cache_dir, False)
+    assert result.status == "archive_auto_applied" and calls == [video.bvid]
+    assert pipeline.process_video(video, cache_dir, False).status == "preserved_review_state"
+    assert calls == [video.bvid]
+
+def test_archive_auto_rejects_existing_or_wrong_owner(tmp_path, monkeypatch):
+    import types
+    result = pipeline.VideoResult("BV1ArchivePriority","abcdefghijk","test","2026-12-23","test")
+    draft = pipeline.songlist_archive.ArchiveDraft("song_serch_lyrics","source.md","0:01:00 01. Song / Artist",["0:01:00 01. Song - Artist"],1)
+    monkeypatch.setattr(pipeline.bili_comment, "get_video_owner_mid", lambda *args: "wrong")
+    monkeypatch.setattr(pipeline.review, "apply_comment", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("no post")))
+    result = pipeline._auto_publish_archive(result,draft,{"DedeUserID":pipeline.config.owner_mid()},[{"duration":100}],tmp_path)
+    assert result.status == "archive_auto_hold"
+    monkeypatch.setattr(pipeline.bili_comment, "get_video_owner_mid", lambda *args: pipeline.config.owner_mid())
+    monkeypatch.setattr(pipeline.bili_comment, "list_comments", lambda *args: [types.SimpleNamespace(mid=pipeline.config.owner_mid())])
+    result = pipeline._auto_publish_archive(result,draft,{"DedeUserID":pipeline.config.owner_mid()},[{"duration":100}],tmp_path)
+    assert result.status == "archive_auto_hold"

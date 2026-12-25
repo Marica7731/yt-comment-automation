@@ -11,6 +11,7 @@ export DRY_RUN=0
 export DATA_DIR=/opt/yt-comment-automation/data
 # Action payload 负责本轮内容证据；入口和出口仍清空主缓存与抓取账本。
 export YOUTUBE_FETCH_MODE=cache_only
+export ARCHIVE_AUTO_PUBLISH=1
 cd /opt/yt-comment-automation
 LOG_DIR=/opt/yt-comment-automation/logs
 mkdir -p "$LOG_DIR"

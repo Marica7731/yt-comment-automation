@@ -35,6 +35,20 @@ The Action keeps:
 The payload cache branch is force-replaced on every run so raw API bodies do not
 accumulate as an unbounded Git history.
 
+## Archive-only automatic publication (owner 2026-12-25)
+
+The existing WDC hourly cycle enables ARCHIVE_AUTO_PUBLISH=1. After the
+round syncs, an own collection video with an exact archive section ID can be
+published immediately using the range index, start-only where no end exists.
+Even a deferred (not due for YouTube refresh) pending ID may use this lane,
+without reading old Action JSON. It does not invoke AI. Exact ID/description,
+video duration, source index integrity, owner account and no existing
+comments are mandatory. Existing review terminal states, upgrades and
+ambiguous writes are protected. The same approve/apply implementation records
+reviewer archive-auto, real readback and receipts. No new cron or second
+writer. Invalid/ambiguous archive is not auto-published; otherwise the no-
+archive path keeps the original JSON review, rules, and retry behavior.
+
 ## Comment review windows
 
 The Codex++ heartbeat is currently inactive. If it is configured again, use an
@@ -52,11 +66,11 @@ re-review triggers are:
 - an existing comment becoming timestamped;
 - an equivalent timestamp change in the description.
 
-For candidates backed by Action data, the Codex++ harness must inspect the
+For candidates without a valid exact archive, backed by Action data, the Codex++ harness must inspect the
 matching video in the actual `latest.json` and `previous.json`, not only hashes,
 counts, or summaries. If a per-video Action failure creates an archive-only
 candidate, inspect that failure and the exact YouTube-ID-matched archive section;
-do not claim same-round JSON is available. When both sources exist, use the exact YouTube-ID-matched user archive as the canonical setlist; retain its range index and use Action JSON as supporting evidence. Only a verified structured song list
+do not claim same-round JSON is available. When both sources exist, the validated archive automatic lane above takes priority; the AI does not review its source JSON. Only a verified structured song list
 is publishable. A structured SETLIST is sufficient
 context to identify its rows as songs; missing artist is not a blocker. Apply
 timestamp rules per song: retain a start/end range when both are present and

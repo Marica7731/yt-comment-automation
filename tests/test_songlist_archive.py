@@ -206,3 +206,20 @@ def test_pipeline_hook_imports_from_archive(
     assert draft is not None
     assert draft.song_count == 3
     assert draft.messages[0].startswith("0:09:17-0:15:02")
+
+def test_auto_archive_exact_valid(archive_root):
+    draft = songlist_archive.auto_draft(archive_root, "cqH8ZbBnokw", 2400)
+    assert draft and draft.song_count == 3 and "0:09:17-0:15:02" in draft.messages[0]
+    assert songlist_archive.auto_draft(archive_root, "cqH8ZbBnokw", 1000) is None
+    assert songlist_archive.auto_draft(archive_root, "zzzzzzzzzzz", 2400) is None
+
+def test_auto_archive_rejects_malformed_or_conflicting(archive_root):
+    folder = next((archive_root / "songlists").iterdir())
+    (folder / "conflicting.md").write_text(MERGED_MD.replace("0:15:02", "0:15:03"), encoding="utf-8")
+    assert songlist_archive.auto_draft(archive_root, "cqH8ZbBnokw", 2400) is None
+
+def test_auto_archive_never_uses_nonheader_marker(tmp_path):
+    folder = tmp_path / "songlists" / "range"
+    folder.mkdir(parents=True)
+    (folder / "a.md").write_text("文件名：other.md\n[abcdefghijk]\n## 起止时间版索引\n\x60\x60\x60text\n0:01:00 ~ 0:01:42 01. Alpha / Artist\n\x60\x60\x60\n", encoding="utf-8")
+    assert songlist_archive.auto_draft(tmp_path, "abcdefghijk", 200) is None

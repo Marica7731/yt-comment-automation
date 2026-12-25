@@ -16,6 +16,7 @@ import os
 import re
 import subprocess
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 logger = logging.getLogger("yt_comment_automation")
@@ -136,6 +137,7 @@ def ensure_fresh(root: str | Path) -> bool:
 def reset_refresh_state_for_tests() -> None:
     global _refresh_attempted
     _refresh_attempted = False
+    auto_available_ids.cache_clear()
 
 
 def _split_sections(lines: list[str]) -> list[list[str]]:
@@ -282,3 +284,72 @@ def import_draft(root: str | Path, yt_id: str) -> ArchiveDraft | None:
         messages=["\n".join(messages)],
         song_count=len(messages),
     )
+
+
+def auto_draft(root: str | Path, yt_id: str, duration: int) -> ArchiveDraft | None:
+    """Strict exact archive-only path; never infer missing timestamps or song identity."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", yt_id) or duration <= 0:
+        return None
+    matches = []
+    for md in sorted((Path(root) / "songlists").glob("*/*.md"), reverse=True):
+        try:
+            sections = _split_sections(md.read_text(encoding="utf-8").splitlines())
+        except (OSError, UnicodeError):
+            return None
+        for section in sections:
+            if section and section[0].startswith("文件名：") and f"[{yt_id}]" in section[0]:
+                matches.append((f"songlists/{md.parent.name}/{md.name}", section))
+    if not matches:
+        return None
+    patterns = (_RANGE_LINE_RE, _START_LINE_RE, _RANGE_TITLE_ONLY_RE, _START_TITLE_ONLY_RE)
+    def secs(value):
+        parts = [int(x) for x in value.split(":")]
+        if any(x >= 60 for x in parts[1:]):
+            raise ValueError("invalid clock")
+        return sum(v * 60 ** (len(parts)-i-1) for i,v in enumerate(parts))
+    candidates = []
+    for label, section in matches:
+        idx = extract_index(section)
+        if not idx:
+            return None
+        for heading in _INDEX_HEADINGS:
+            for raw in _heading_block(section, heading):
+                if raw.strip() and not any(p.fullmatch(raw.strip()) for p in patterns):
+                    return None
+        last = -1
+        seen = set()
+        try:
+            for line in idx[1]:
+                m = next(p.fullmatch(line.strip()) for p in patterns if p.fullmatch(line.strip()))
+                n = int(m["num"])
+                start = secs(m["start"])
+                end = secs(m["end"]) if "end" in m.groupdict() else None
+                if n in seen or n != len(seen)+1 or start < last or start >= duration or (end is not None and not start < end <= duration):
+                    return None
+                if m["title"].strip() in {"未确定", "未確定", "不明", "unknown", "UNKNOWN"}:
+                    return None
+                seen.add(n)
+                last = start
+        except (ValueError, StopIteration):
+            return None
+        messages = build_messages(idx[1])
+        if not messages or len(messages) != len(idx[1]):
+            return None
+        candidates.append(ArchiveDraft("song_serch_lyrics", label, "\n".join(idx[1]), ["\n".join(messages)], len(messages)))
+    if any(x.messages != candidates[0].messages for x in candidates[1:]):
+        return None
+    return candidates[0]
+
+@lru_cache(maxsize=2)
+def auto_available_ids(root: str | Path) -> set[str]:
+    """Read only archive section header IDs, once per scheduler run."""
+    ids = set()
+    for md in (Path(root) / "songlists").glob("*/*.md"):
+        try:
+            with md.open(encoding="utf-8") as handle:
+                for line in handle:
+                    if line.startswith("文件名："):
+                        ids.update(re.findall(r"\[([A-Za-z0-9_-]{11})\]", line))
+        except (OSError, UnicodeError):
+            continue
+    return ids

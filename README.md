@@ -146,3 +146,7 @@ python3 send_feishu_file.py /absolute/path/to/result.md
 - 需要只删除不重发时使用 `review_cli cleanup-retry-without-artist --delete-only`；仍执行 bvid/rpid/cookie/账号归属和目标内容回读门禁。
 - 删除前必须校验标准 `bvid`、正整数 `rpid`、`bili_jct`、cookie `DedeUserID == OWNER_MID`，并两次回读视频 `aid` 与目标 `rpid` 的账号归属；目标必须是同一视频下本账号评论。任何一项无法确认即拒绝删除。
 - 不得删除其他人的评论，也不得用删除动作做网络测试；无法完整验证归属时保持原状并报告。
+
+## 2026-12-25 归档自动发布
+
+WDC 原有每小时任务优先使用精确 YouTube ID 的 GitHub 归档起止索引，对未发评稿件直接代码发布，无需 AI 审核，保留已有评论和真实回读。无有效归档沿用原始 JSON 审核。详见 AGENTS.md、RULES.md、docs/OPS_CURRENT.md。

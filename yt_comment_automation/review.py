@@ -217,9 +217,12 @@ def approve_comment(
     data_dir: Path | None = None,
     reviewer: str = "codex",
     note: str = "",
+    *,
+    normalize_aliases: bool = True,
 ) -> dict[str, Any]:
-    """保存 Codex 审核通过的评论内容；此处不执行网络发布。"""
-    cleaned = [clean.normalize_approved_song_title_aliases(m.strip()) for m in messages if m and m.strip()]
+    """保存已授权评论内容；自动归档分支仅保留原始文字，不做别名重写。"""
+    cleaned = [clean.normalize_approved_song_title_aliases(m.strip()) if normalize_aliases else m.strip()
+               for m in messages if m and m.strip()]
     if not cleaned:
         raise ValueError("审核通过的评论内容为空")
     item = load_comment(bvid, data_dir)
