@@ -1085,6 +1085,16 @@ def run_pipeline(
     videos = collections.fetch_all_collections()
     logger.info("合集共 %d 个视频", len(videos))
 
+    # Detect late exact archives even when their BV is already in processed.json.
+    if mode == "incremental" and not dry_run and config.get("ARCHIVE_AUTO_PUBLISH", "0") == "1" and config.song_serch_lyrics_root():
+        from . import late_archive
+        root = config.song_serch_lyrics_root()
+        songlist_archive.ensure_fresh(root)
+        try:
+            late_archive.reconcile(root, data_dir, videos, posted, _fetch_bili_video_info, logger=logger)
+        except Exception as exc:
+            logger.warning("late archive scan failed; original pipeline continues: %s", exc)
+
     if mode == "specific" and specific_bvids:
         wanted = set(specific_bvids)
         candidates = [v for v in videos if v.bvid in wanted]

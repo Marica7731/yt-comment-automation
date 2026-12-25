@@ -193,6 +193,8 @@ def find_comment_by_rpid(bvid: str, rpid: str, cookies: dict[str, str]) -> dict:
             "exists": True,
             "mid": str((match.get("member") or {}).get("mid", "")),
             "ctime": int(match.get("ctime", 0)),
+            "like": match.get("like"),
+            "reply_count": match.get("rcount"),
             "message": (match.get("content") or {}).get("message", "") or "",
         }
     )
