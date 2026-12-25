@@ -119,6 +119,8 @@ def refresh(root: str | Path, timeout: float = FETCH_TIMEOUT_SECONDS) -> bool:
             timeout=timeout,
             check=True,
         )
+        archive_sections.cache_clear()
+        auto_available_ids.cache_clear()
         return True
     except (OSError, subprocess.SubprocessError) as err:
         logger.warning("song_serch_lyrics 归档刷新失败（沿用本地现有数据）: %s", err)
@@ -131,6 +133,8 @@ def ensure_fresh(root: str | Path) -> bool:
     if _refresh_attempted:
         return False
     _refresh_attempted = True
+    archive_sections.cache_clear()
+    auto_available_ids.cache_clear()
     return refresh(root)
 
 
@@ -138,6 +142,7 @@ def reset_refresh_state_for_tests() -> None:
     global _refresh_attempted
     _refresh_attempted = False
     auto_available_ids.cache_clear()
+    archive_sections.cache_clear()
 
 
 def _split_sections(lines: list[str]) -> list[list[str]]:
@@ -286,21 +291,37 @@ def import_draft(root: str | Path, yt_id: str) -> ArchiveDraft | None:
     )
 
 
-def auto_draft(root: str | Path, yt_id: str, duration: int) -> ArchiveDraft | None:
-    """Strict exact archive-only path; never infer missing timestamps or song identity."""
-    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", yt_id) or duration <= 0:
-        return None
-    matches = []
+@lru_cache(maxsize=2)
+def archive_sections(root: str | Path):
+    """Per process / refresh exact header index; return unreadable-file count too."""
+    by_id = {}
+    errors = 0
     for md in sorted((Path(root) / "songlists").glob("*/*.md"), reverse=True):
         try:
             sections = _split_sections(md.read_text(encoding="utf-8").splitlines())
         except (OSError, UnicodeError):
-            return None
+            errors += 1
+            continue
+        label = f"songlists/{md.parent.name}/{md.name}"
         for section in sections:
-            if section and section[0].startswith("文件名：") and f"[{yt_id}]" in section[0]:
-                matches.append((f"songlists/{md.parent.name}/{md.name}", section))
+            if section and section[0].startswith("文件名："):
+                for yt in set(re.findall(r"\[([A-Za-z0-9_-]{11})\]", section[0])):
+                    by_id.setdefault(yt, []).append((label, section))
+    return by_id, errors
+
+
+def auto_draft_diagnostic(root: str | Path, yt_id: str, duration: int) -> tuple[ArchiveDraft | None, str]:
+    """Strict exact archive path with classified non-content diagnostic reasons."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", yt_id):
+        return None, "invalid_yt_id"
+    if duration <= 0:
+        return None, "duration_missing"
+    index, errors = archive_sections(root)
+    if errors:
+        return None, "archive_unreadable"
+    matches = index.get(yt_id, [])
     if not matches:
-        return None
+        return None, "no_archive"
     patterns = (_RANGE_LINE_RE, _START_LINE_RE, _RANGE_TITLE_ONLY_RE, _START_TITLE_ONLY_RE)
     def secs(value):
         parts = [int(x) for x in value.split(":")]
@@ -311,45 +332,50 @@ def auto_draft(root: str | Path, yt_id: str, duration: int) -> ArchiveDraft | No
     for label, section in matches:
         idx = extract_index(section)
         if not idx:
-            return None
+            return None, "missing_index"
         for heading in _INDEX_HEADINGS:
             for raw in _heading_block(section, heading):
                 if raw.strip() and not any(p.fullmatch(raw.strip()) for p in patterns):
-                    return None
+                    return None, "invalid_line"
         last = -1
         seen = set()
         try:
-            for line in idx[1]:
+            for pos, line in enumerate(idx[1]):
                 m = next(p.fullmatch(line.strip()) for p in patterns if p.fullmatch(line.strip()))
                 n = int(m["num"])
                 start = secs(m["start"])
                 end = secs(m["end"]) if "end" in m.groupdict() else None
-                if n in seen or n != len(seen)+1 or start < last or start >= duration or (end is not None and not start < end <= duration):
-                    return None
+                if n in seen or n != len(seen)+1:
+                    return None, "sequence_invalid"
+                if start < last:
+                    return None, "start_not_monotonic"
+                if start >= duration:
+                    return None, "duration_exceeded"
+                if end is not None and not start < end:
+                    return None, "nonpositive_range"
+                if end is not None and end > duration:
+                    # Do not silently publish an impossible endpoint; near-tail drift is distinguishable.
+                    return None, "duration_exceeded_near_tail" if pos == len(idx[1])-1 and end <= duration+5 else "duration_exceeded"
                 if m["title"].strip() in {"未确定", "未確定", "不明", "unknown", "UNKNOWN"}:
-                    return None
+                    return None, "unresolved_title"
                 seen.add(n)
                 last = start
         except (ValueError, StopIteration):
-            return None
+            return None, "invalid_clock"
         messages = build_messages(idx[1])
         if not messages or len(messages) != len(idx[1]):
-            return None
+            return None, "message_count_mismatch"
         candidates.append(ArchiveDraft("song_serch_lyrics", label, "\n".join(idx[1]), ["\n".join(messages)], len(messages)))
     if any(x.messages != candidates[0].messages for x in candidates[1:]):
-        return None
-    return candidates[0]
+        return None, "duplicate_conflict"
+    return candidates[0], "ok"
+
+
+def auto_draft(root: str | Path, yt_id: str, duration: int) -> ArchiveDraft | None:
+    """Compatibility interface for callers needing only the exact draft."""
+    return auto_draft_diagnostic(root, yt_id, duration)[0]
+
 
 @lru_cache(maxsize=2)
 def auto_available_ids(root: str | Path) -> set[str]:
-    """Read only archive section header IDs, once per scheduler run."""
-    ids = set()
-    for md in (Path(root) / "songlists").glob("*/*.md"):
-        try:
-            with md.open(encoding="utf-8") as handle:
-                for line in handle:
-                    if line.startswith("文件名："):
-                        ids.update(re.findall(r"\[([A-Za-z0-9_-]{11})\]", line))
-        except (OSError, UnicodeError):
-            continue
-    return ids
+    return set(archive_sections(root)[0])

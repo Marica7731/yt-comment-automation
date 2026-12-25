@@ -29,20 +29,22 @@ class CollectionDetailMetadataTests(unittest.TestCase):
         self.assertEqual((videos[0].part_date, videos[0].yt_id), ("2026-12-04", "unO2-6vvPJo"))
         self.assertEqual(calls, [f"{collections.VIEW_API}?bvid={anchor}", f"{collections.VIEW_API}?bvid={video}"])
 
-    def test_unconfigured_collection_keeps_existing_behavior(self):
+    def test_unconfigured_collection_resolves_nonstandard_page_title(self):
         def fetch(url, retries=3):
-            return {"code": 0, "data": {"ugc_season": {"sections": [
-                {"title": "旧合集", "episodes": [
-                    {"bvid": "BV1Video", "title": "歌枠", "page": {"part": "歌枠"}}
-                ]}
-            ]}}}
-
-        with patch.object(collections, "_fetch_json", side_effect=fetch) as fetch_mock, patch.object(
-            collections.config, "collection_detail_metadata_anchors", return_value=set()
-        ):
-            videos = collections.fetch_collection_videos("BV1Anchor", "旧合集")
-        self.assertEqual((videos[0].part_date, videos[0].yt_id), ("", ""))
-        self.assertEqual(fetch_mock.call_count, 1)
+            if url.endswith("BV1Anchor"):
+                return {"code": 0, "data": {"ugc_season": {"sections": [
+                    {"title": "old", "episodes": [{"bvid": "BV11hS8zTEEJ", "title": "stream", "page": {"part": "nonstandard title"}}]}
+                ]}}}
+            return {"code":0,"data":{"pubdate":int(datetime(2026,12,24,18,tzinfo=timezone.utc).timestamp()),"desc":"https://www.youtube.com/watch?v=_rJzp20pAhM\nstream"}}
+        with patch.object(collections,"_fetch_json",side_effect=fetch) as mock:
+            videos=collections.fetch_collection_videos("BV1Anchor","old")
+        self.assertEqual((videos[0].part_date,videos[0].yt_id),("2026-12-25","_rJzp20pAhM"))
+        self.assertEqual(mock.call_count,2)
+        # Positive detail cache only; a previous empty ID must not suppress lookup.
+        with patch.object(collections,"_fetch_json",side_effect=fetch) as mock:
+            cached=collections.fetch_collection_videos("BV1Anchor","old",prior_metadata={videos[0].bvid:videos[0]})
+        self.assertEqual(cached[0].yt_id,"_rJzp20pAhM")
+        self.assertEqual(mock.call_count,1)
 
 
 if __name__ == "__main__":

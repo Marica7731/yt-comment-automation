@@ -726,11 +726,12 @@ def process_video(video: collections.CollectionVideo, cache_dir: Path, dry_run: 
             songlist_archive.ensure_fresh(root)
             if yt_id in songlist_archive.auto_available_ids(root):
                 archive = None
+                reason = "desc_url_mismatch" if desc_url_id != yt_id else "duration_missing"
                 if desc_url_id == yt_id and pages and all(int(p.get("duration") or 0) > 0 for p in pages):
-                    archive = songlist_archive.auto_draft(root, yt_id, sum(int(p["duration"]) for p in pages))
+                    archive, reason = songlist_archive.auto_draft_diagnostic(root, yt_id, sum(int(p["duration"]) for p in pages))
                 if not archive:
                     result.status = "archive_auto_hold"
-                    result.detail = "exact archive found but identity, timing or index integrity is unverified; no post"
+                    result.detail = f"exact archive hold: {reason}; no post"
                     return result
                 applied = _auto_publish_archive(result, archive, cookies, pages, cache_dir.parent)
                 if applied.status == "archive_auto_applied":

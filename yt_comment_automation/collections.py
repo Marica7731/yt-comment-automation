@@ -37,6 +37,7 @@ class CollectionVideo:
     part_date: str = ""
     yt_id: str = ""
     raw_part: str = ""
+    metadata_checked_at: float = 0.0
 
     def key(self) -> str:
         return self.bvid
@@ -106,32 +107,41 @@ def _fetch_unformatted_page_metadata(bvid: str) -> tuple[str, str]:
     return part_date, yt_id
 
 
-def fetch_collection_videos(anchor_bvid: str, collection_name: str) -> list[CollectionVideo]:
+def fetch_collection_videos(anchor_bvid: str, collection_name: str, *, prior_metadata=None) -> list[CollectionVideo]:
     data = _fetch_json(f"{VIEW_API}?bvid={anchor_bvid}")
     if data.get("code") != 0:
         raise RuntimeError(f"合集接口异常 {anchor_bvid}: {data.get('message')}")
     season = (data.get("data") or {}).get("ugc_season") or {}
     videos: list[CollectionVideo] = []
-    page_metadata: dict[str, tuple[str, str]] = {}
-    use_video_details = anchor_bvid in config.collection_detail_metadata_anchors()
+    page_metadata: dict[str, tuple[str, str, float]] = {}
+    prior_metadata = prior_metadata or {}
     for section in season.get("sections", []) or []:
         for ep in section.get("episodes", []) or []:
             bvid = ep.get("bvid") or ""
             title = ep.get("title") or ""
             raw_part = ((ep.get("page") or {}).get("part")) or ""
             m = PART_RE.match(raw_part)
+            checked_at = 0.0
             if m:
                 part_date, yt_id = m.group(1), m.group(2)
-            elif bvid and (P_PAGE_RE.fullmatch(raw_part.strip()) or use_video_details):
+            elif bvid:
+                # Every non-standard page label needs actual video metadata, not just P001 or selected collections.
+                # A positive detail result may be reused for six hours; unknown/failed lookup is retried next cycle.
+                previous = prior_metadata.get(bvid)
                 if bvid not in page_metadata:
-                    page_metadata[bvid] = _fetch_unformatted_page_metadata(bvid)
-                part_date, yt_id = page_metadata[bvid]
-                if not part_date:
-                    raise RuntimeError(
-                        f"{bvid} 的 {raw_part} 页面详情没有可用投稿日期，拒绝静默排除候选"
-                    )
-                if not yt_id:
-                    logger.warning("%s 的 %s 页面简介首行没有 YouTube 链接", bvid, raw_part)
+                    if (previous and previous.raw_part == raw_part and previous.part_date and previous.yt_id
+                            and 0 <= time.time() - previous.metadata_checked_at < 21600):
+                        page_metadata[bvid] = (previous.part_date, previous.yt_id, previous.metadata_checked_at)
+                    else:
+                        try:
+                            day, source = _fetch_unformatted_page_metadata(bvid)
+                            page_metadata[bvid] = (day, source, time.time())
+                        except Exception as err:
+                            logger.warning("%s detail metadata failed; keep candidate for next cycle: %s", bvid, err)
+                            page_metadata[bvid] = ("", "", 0.0)
+                part_date, yt_id, checked_at = page_metadata[bvid]
+                if not part_date or not yt_id:
+                    logger.warning("%s detail metadata incomplete (date=%s, source=%s); retain for retry", bvid, bool(part_date), bool(yt_id))
             else:
                 part_date, yt_id = "", ""
             videos.append(
@@ -143,6 +153,7 @@ def fetch_collection_videos(anchor_bvid: str, collection_name: str) -> list[Coll
                     part_date=part_date,
                     yt_id=yt_id,
                     raw_part=raw_part,
+                    metadata_checked_at=checked_at,
                 )
             )
     return videos
@@ -152,9 +163,10 @@ def fetch_all_collections() -> list[CollectionVideo]:
     videos: list[CollectionVideo] = []
     anchors = config.collection_anchors()
     names = config.collection_names()
+    prior_metadata = {v.bvid: v for v in load_snapshot().videos}
     for idx, anchor in enumerate(anchors):
         name = names[idx] if idx < len(names) else f"collection-{anchor}"
-        videos.extend(fetch_collection_videos(anchor, name))
+        videos.extend(fetch_collection_videos(anchor, name, prior_metadata=prior_metadata))
     return videos
 
 
@@ -168,6 +180,8 @@ def save_snapshot(videos: list[CollectionVideo], path=None) -> None:
             "title": v.title,
             "part_date": v.part_date,
             "yt_id": v.yt_id,
+            "raw_part": v.raw_part,
+            "metadata_checked_at": v.metadata_checked_at,
         }
         for v in videos
     ]
@@ -190,6 +204,8 @@ def load_snapshot(path=None) -> CollectionSnapshot:
             title=item.get("title", ""),
             part_date=item.get("part_date", ""),
             yt_id=item.get("yt_id", ""),
+            raw_part=item.get("raw_part", ""),
+            metadata_checked_at=float(item.get("metadata_checked_at") or 0),
         )
         for item in payload
     ]

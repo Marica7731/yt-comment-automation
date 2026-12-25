@@ -58,7 +58,7 @@ def test_unformatted_paged_video_uses_description_and_pubdate(monkeypatch):
     assert detail_calls == [f"{collections.VIEW_API}?bvid={bvid}"]
 
 
-def test_unformatted_p_page_with_missing_pubdate_fails_loudly(monkeypatch):
+def test_unformatted_p_page_with_missing_pubdate_preserves_source(monkeypatch):
     anchor_bvid = "BV1Collection"
     bvid = "BV1iCk2zmEGT"
 
@@ -87,5 +87,5 @@ def test_unformatted_p_page_with_missing_pubdate_fails_loudly(monkeypatch):
 
     monkeypatch.setattr(collections, "_fetch_json", fake_fetch_json)
 
-    with pytest.raises(RuntimeError, match="拒绝静默排除候选"):
-        collections.fetch_collection_videos(anchor_bvid, "直播")
+    videos = collections.fetch_collection_videos(anchor_bvid, "直播")
+    assert len(videos) == 1 and videos[0].part_date == "" and videos[0].yt_id == "unO2-6vvPJo"

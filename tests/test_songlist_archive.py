@@ -223,3 +223,12 @@ def test_auto_archive_never_uses_nonheader_marker(tmp_path):
     folder.mkdir(parents=True)
     (folder / "a.md").write_text("文件名：other.md\n[abcdefghijk]\n## 起止时间版索引\n\x60\x60\x60text\n0:01:00 ~ 0:01:42 01. Alpha / Artist\n\x60\x60\x60\n", encoding="utf-8")
     assert songlist_archive.auto_draft(tmp_path, "abcdefghijk", 200) is None
+
+
+def test_diagnostic_near_tail_remains_hold(tmp_path):
+    folder=tmp_path / "songlists" / "range";folder.mkdir(parents=True)
+    (folder/"x.md").write_text("文件名：x [abcdefghijk].md\n## 起止时间版索引\n```text\n0:01:00 ~ 0:01:42 01. Alpha / Artist\n```\n",encoding="utf-8")
+    assert songlist_archive.auto_draft_diagnostic(tmp_path,"abcdefghijk",100)==(None,"duration_exceeded_near_tail")
+    assert songlist_archive.auto_draft_diagnostic(tmp_path,"abcdefghijk",90)==(None,"duration_exceeded")
+    assert songlist_archive.auto_draft_diagnostic(tmp_path,"abcdefghijk",102)[1]=="ok"
+    assert songlist_archive.auto_draft_diagnostic(tmp_path,"zzzzzzzzzzz",102)==(None,"no_archive")
