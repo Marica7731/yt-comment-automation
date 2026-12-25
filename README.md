@@ -8,7 +8,7 @@ B 站投稿简介第一行通常是 `https://youtu.be/<id>`（对应油管原视
 
 1. **检测合集更新**：读取 B 站 UGC 合集（ugc_season）全部视频，对比上次快照找出新增
 2. **抓取油管评论区**：无 cookie，纯 urllib 拉取评论 + 简介 + 章节
-3. **增量判定与审核队列**：GitHub Action 返回同轮原始 JSON，WDC 清洗并写入 `data/codex_review/*.json`；单视频抓取失败时按精确 YouTube ID 检查远端归档歌单，有匹配就进入审核队列
+3. **增量判定与审核队列**：GitHub Action 返回同轮原始 JSON，WDC 清洗并写入 `data/codex_review/*.json`；单视频抓取失败时按精确 YouTube ID 检查远端归档歌单，可信精确归档直接自动发布，无归档才进入审核队列
 4. **本地规则生成草稿**：结构化来源先由本地规则生成候选，无法确定的原始时间戳交给 Codex 复核
 5. **审核后发布 + 飞书通知**：Codex 批准后由 WDC 发布；超长评论自动切分主评论 + 楼中楼续写
    （B 站链接 / 油管链接 / 评论时间 / 歌曲数量）
@@ -19,7 +19,7 @@ YouTube 内容证据来自 WDC 触发的 GitHub Action 同轮原始返回；`dev
 原始审核材料；每次内容处理结束后仍清空
 `data/yt_raw/*.info.json`、`history/`、`fetch_times.json` 和 `yt_comment_ids.json`，下一轮没有旧内容可读。
 单个 Action 视频失败会出现在同轮 payload 的 `failures` 中，即使整个 Action 显示成功。
-此时 WDC 仍会按 YouTube ID 检查已配置的 `song_serch_lyrics` 只读归档；命中后创建带失败说明的审核草稿，发布仍走现有 `review_cli approve` / `apply` 和真实回读门禁。
+此时 WDC 仍会按 YouTube ID 检查已配置的 `song_serch_lyrics` 只读归档；精确可信命中直接发布并真实回读，无归档保留待重抓。
 官方 YouTube Data API 是另一条已验证主路径：`YOUTUBE_FETCH_BACKEND=official`
 显式启用，key 只存 WDC `private.env`。2026-10-02 已在 WDC 实测
 `videos.list` 与 `commentThreads.list` 均返回 HTTP 200；不使用未配置的 GitHub secret。
@@ -150,3 +150,5 @@ python3 send_feishu_file.py /absolute/path/to/result.md
 ## 2026-12-25 归档自动发布
 
 WDC 原有每小时任务优先使用精确 YouTube ID 的 GitHub 归档起止索引，对未发评稿件直接代码发布，无需 AI 审核，保留已有评论和真实回读。无有效归档沿用原始 JSON 审核。详见 AGENTS.md、RULES.md、docs/OPS_CURRENT.md。
+
+所有非标准分P名必须读取真实视频详情补齐日期及来源ID；正向详情缓存6小时，缺失来源保留重查。迟到归档独立追踪，不受已发布账本阻塞。

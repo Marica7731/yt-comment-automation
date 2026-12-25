@@ -6,7 +6,7 @@ This file records the user-approved operational split as of 2026-11-25.
 
 WDC runs `dev/wdc_incremental_cycle.sh` hourly. The cycle:
 
-1. Computes due YouTube IDs from the current Bilibili collection snapshot.
+1. Fetches the collection and resolves every nonstandard part label from actual video details; positive source metadata is cached for six hours, missing data is retained and retried. Then computes due YouTube IDs.
 2. Dispatches the `youtube-fetch` GitHub Action with `repository_dispatch`.
 3. Waits for the single-commit `youtube-action-cache` payload branch.
 4. Syncs the same-round raw description/comments, content hashes, and change
@@ -138,3 +138,5 @@ At 22:00 and 04:00 Beijing time, Codex audits both sides:
 
 Quiet operation is the default: no action and no unexplained anomaly means no
 notification.
+
+Exact newly arrived archive sections are tracked independently from processed.json; archive-late-state.json records missing BV bindings, protection and diagnostic reason codes. Near-tail duration mismatch is still held, not silently allowed. A verified prior own single comment with no interactions can be corrected through the existing guarded replacement; all other existing and ambiguous cases are preserved.
