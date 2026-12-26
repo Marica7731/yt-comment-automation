@@ -32,6 +32,8 @@ The Action keeps:
 - `data/incremental_audit/previous.json`: immediately previous raw payload.
 - `data/incremental_state.json`: comment/description hashes and timestamps only.
 
+When the watched video has an unavailable description body, its description remains empty. Never infer one from recommendation, end-screen, autoplay or unrelated timestamped text. Explicit primary/structured description fields remain source candidates.
+
 The payload cache branch is force-replaced on every run so raw API bodies do not
 accumulate as an unbounded Git history.
 

@@ -288,3 +288,33 @@ def test_description_candidates_ignore_timestamp_recommendation_when_body_exists
     }
 
     assert yt_fetch._extract_description_candidates(data) == [content]
+
+
+def test_description_missing_does_not_borrow_end_screen_or_recommendation():
+    unrelated = "Santo Rosario | 04:00 | 25/12/2026 | Live"
+    data = {
+        "contents": {"twoColumnWatchNextResults": {
+            "results": {"results": {"contents": [
+                {"videoPrimaryInfoRenderer": {"title": {"simpleText": "Karaoke"}}},
+                {"videoSecondaryInfoRenderer": {"descriptionPlaceholder": {"simpleText": "Loading"}}},
+            ]}},
+            "secondaryResults": {"results": [{"attributedDescription": {"content": unrelated}}]},
+        }},
+        "playerOverlays": {"endScreen": {"title": {"simpleText": unrelated}}},
+        "engagementPanels": [{"unrelatedRenderer": {"simpleText": unrelated}}],
+    }
+    assert yt_fetch._extract_description_candidates(data) == []
+
+
+def test_description_primary_legacy_and_structured_panel_preserve_actual_body():
+    body = "0:15 Song A\n4:30 Song B"
+    data = {"contents": {"twoColumnWatchNextResults": {"results": {"results": {"contents": [
+        {"videoSecondaryInfoRenderer": {"description": {"runs": [{"text": body}]}}},
+    ]}}}}}
+    assert yt_fetch._extract_description_candidates(data) == [body]
+    data = {"engagementPanels": [{"engagementPanelSectionListRenderer": {"content": {
+        "structuredDescriptionContentRenderer": {"items": [
+            {"expandableVideoDescriptionBodyRenderer": {"attributedDescriptionBodyText": {"content": body}}}
+        ]}
+    }}}]}
+    assert yt_fetch._extract_description_candidates(data) == [body]

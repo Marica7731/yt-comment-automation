@@ -494,34 +494,60 @@ def _is_timestamp_candidate_text(text: str) -> bool:
 
 
 def _extract_description_candidates(data: Any) -> list[str]:
+    """Extract only the watched video's description, never recommendation text."""
+    if not isinstance(data, dict):
+        return []
     bodies: list[str] = []
-    for item in _walk_dicts(data):
-        # 视频简介主体（YT 新版结构：attributedDescription.content）
-        for key in ("attributedDescription", "attributedDescriptionBodyText"):
-            body = item.get(key)
-            if isinstance(body, dict):
-                content = body.get("content")
-                if isinstance(content, str):
-                    # 简介正文必须原样返回；没有时间戳也属于有效 raw，
-                    # 否则管线会把“无歌单”误判为 raw_fetch_invalid。
-                    bodies.append(content)
-    # 找到完整正文时禁止再拼页面碎片：推荐视频标题也可能含时间戳，
-    # 会跨视频污染简介并伪造 SETLIST 候选。
-    if bodies:
-        return list(dict.fromkeys(bodies))
 
-    texts: list[str] = []
-    for item in _walk_dicts(data):
-        simple_text = item.get("simpleText")
-        if isinstance(simple_text, str) and _is_timestamp_candidate_text(simple_text):
-            texts.append(simple_text)
-        runs = item.get("runs")
-        if isinstance(runs, list):
-            joined = "".join(run.get("text", "") for run in runs if isinstance(run, dict))
-            if _is_timestamp_candidate_text(joined):
-                texts.append(joined)
-    # 仅在页面没有完整正文时使用结构相近的时间戳碎片兜底
-    return list(dict.fromkeys(texts))
+    def add_body(body: Any) -> None:
+        if isinstance(body, str):
+            bodies.append(body)
+        elif isinstance(body, dict):
+            for key in ("content", "simpleText"):
+                if isinstance(body.get(key), str):
+                    bodies.append(body[key])
+                    return
+            runs = body.get("runs")
+            if isinstance(runs, list):
+                bodies.append("".join(run.get("text", "") for run in runs if isinstance(run, dict)))
+
+    def add_direct_fields(item: Any) -> None:
+        if not isinstance(item, dict):
+            return
+        for key in ("attributedDescription", "attributedDescriptionBodyText", "descriptionBodyText", "description"):
+            if key in item:
+                add_body(item[key])
+
+    # Explicit description fields on a top-level/legacy renderer are valid.
+    add_direct_fields(data)
+    contents = data.get("contents", {})
+    if isinstance(contents, dict):
+        for layout in ("twoColumnWatchNextResults", "singleColumnWatchNextResults"):
+            watch = contents.get(layout, {})
+            if not isinstance(watch, dict):
+                continue
+            # Only primary watch results, not secondaryResults or autoplay.
+            primary = watch.get("results", {})
+            if isinstance(primary, dict):
+                primary = primary.get("results", primary)
+            for item in _walk_dicts(primary):
+                for key in ("videoSecondaryInfoRenderer", "expandableVideoDescriptionBodyRenderer"):
+                    if key in item:
+                        add_direct_fields(item[key])
+    # The dedicated structured description engagement panel is another
+    # supported source. Scope the content to explicit description renderers.
+    for panel in data.get("engagementPanels", []) or []:
+        for item in _walk_dicts(panel):
+            if "structuredDescriptionContentRenderer" in item:
+                for desc in _walk_dicts(item["structuredDescriptionContentRenderer"]):
+                    if "expandableVideoDescriptionBodyRenderer" in desc:
+                        add_direct_fields(desc["expandableVideoDescriptionBodyRenderer"])
+                    for key in ("attributedDescription", "attributedDescriptionBodyText", "descriptionBodyText"):
+                        if key in desc:
+                            add_body(desc[key])
+    # An absent/placeholder description remains absent. A timestamp in an
+    # unrelated recommendation, end-screen, chat or schedule is not evidence.
+    return list(dict.fromkeys(bodies))
 
 
 def _fetch_youtube_innertube_raw(
