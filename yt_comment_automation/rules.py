@@ -1,4 +1,4 @@
-"""确定性统一规则实现（对应根目录 RULES.md R01-R19）。
+"""确定性统一规则实现（对应根目录 RULES.md R01-R21）。
 
 规则来源：RULES.md 与 tests/test_rules.py 的人工审核记录。
 本模块把这些规则以确定性函数落地，供 clean.py 与插件移植。
@@ -132,6 +132,43 @@ def strip_release_date_parens(text: str) -> str:
 def is_numbered_yawn_marker(text: str) -> bool:
     normalized = normalize_fullwidth((text or "").strip())
     return bool(re.fullmatch(r"^あくび[0-9]{1,3}$", normalized))
+
+
+# R21: explicit, source-local icon legend. Never interpret an arbitrary
+# speech emoji or a song title mentioning talk as a category.
+_SONG_ICON_LEGEND = r"(?:🎶|🎵)\s*[/／=:：]\s*(?:歌|曲|歌曲|songs?)"
+_TALK_ICON_LEGEND = r"💬\s*[/／=:：]\s*(?:トーク|雑談|talk|chat|聊天)"
+_ICON_LEGEND_SEPARATOR = r"(?:\s+|\s*[,，・|｜;；]\s*)"
+_EXPLICIT_ICON_LEGEND_RE = re.compile(
+    rf"(?:{_SONG_ICON_LEGEND}{_ICON_LEGEND_SEPARATOR}{_TALK_ICON_LEGEND}"
+    rf"|{_TALK_ICON_LEGEND}{_ICON_LEGEND_SEPARATOR}{_SONG_ICON_LEGEND})",
+    re.IGNORECASE,
+)
+# A category label is before the timestamp, in the dedicated icon field.
+# It may have a channel mascot (e.g. 🐰), but no song/lyric text.
+# A music and talk icon in the same field is ambiguous and must not be dropped.
+_ICON_FIELD_RE = re.compile(
+    r"^[\s\u200e\u200f\u2060\u200d\ufe0e\ufe0f"
+    r"\U0001f000-\U0001faff\u2600-\u27bf"
+    r"├└┣┗│┃┊・･▶>＞\-－—–−]+$"
+)
+
+
+def is_explicit_song_talk_icon_legend(line: str) -> bool:
+    """R21: both song and talk labels declared in the same standalone legend."""
+    text = (line or "").replace("\ufe0e", "").replace("\ufe0f", "").strip()
+    return bool(_EXPLICIT_ICON_LEGEND_RE.fullmatch(text))
+
+
+def is_declared_talk_icon_prefix(prefix: str) -> bool:
+    """Caller must already have proved a same-source two-category legend."""
+    text = (prefix or "").strip()
+    return bool(
+        _ICON_FIELD_RE.fullmatch(text)
+        and text.rstrip("\ufe0e\ufe0f\u200d").endswith("💬")
+        and "🎶" not in text
+        and "🎵" not in text
+    )
 
 
 def strip_parenthetical_transliteration(text: str) -> str:

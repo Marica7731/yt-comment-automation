@@ -835,3 +835,69 @@ def test_r20_review_alias_accepts_valid_short_and_mixed_ranges_only():
     expected = "\r\n".join([row.replace("G-行為", "G行為") for row in valid] + invalid_or_unrelated)
     assert clean.normalize_approved_song_title_aliases(source) == expected
     assert clean.normalize_approved_song_title_aliases(expected) == expected
+
+
+def test_r21_real_bge_setlist_excludes_three_explicit_talk_rows():
+    # 2026-12-27 11:00 CST Action cache -BgeUKTbVOQ, exact comment
+    # Ugx07-_gMkkqXU1O3K94AaABAg. Source labels, not title keywords.
+    source = """～ Set List ～ (曲名のみになります)
+🎶/歌  💬/トーク
+
+🐰🎶 4:14 スパイダー
+🐰🎶 9:00 花に亡霊
+🐰🎶 14:56 変わらないもの
+🐰💬 22:36 耳に残る歌…
+🐰🎶 26:15 忘れてください
+🐰🎶 33:54 花人局
+🐰🎶 41:53 僕が死のうと思ったのは
+🐰💬 48:36 歌枠のひみつ道具
+🐰💬 51:56 魔笛？サル？"""
+    items = clean.build_comment_songlist([source])
+    assert [(item.timestamp_seconds, item.song) for item in items] == [
+        (254, "スパイダー"), (540, "花に亡霊"), (896, "変わらないもの"),
+        (1575, "忘れてください"), (2034, "花人局"),
+        (2513, "僕が死のうと思ったのは"),
+    ]
+    assert "0:41:53 06." in clean.format_song_items(items, include_timestamps=True)
+
+
+def test_r21_emoji_or_talk_in_titles_and_other_source_are_not_classification():
+    source = """🎶/歌 💬/トーク
+🐰🎶 4:14 トーク・トゥ・ミー / Artist
+🐰🎶 9:00 愛💬の歌 / Artist
+🐰🎶💬 14:56 Mixed Icons / Artist
+18:00 💬 Message / Artist
+🐰💬 22:36 明示された会話 / Artist"""
+    items = clean.extract_plain_songs_from_source_timeline(source)
+    assert [i.timestamp_seconds for i in items] == [254, 540, 896, 1080]
+    assert items[1].song == "愛💬の歌"
+
+    # No legend, or legend is only in a separate source, must preserve the row.
+    other = "🐰💬 22:36 My Song / Artist"
+    assert [i.song for i in clean.extract_plain_songs_from_source_timeline(other)] == ["My Song"]
+    assert [i.song for i in clean.build_comment_songlist(["🎶/歌 💬/トーク", other])] == ["My Song"]
+    assert [i.song for i in clean.extract_plain_songs_from_source_timeline("💬/トーク\n" + other)] == ["My Song"]
+
+
+def test_r21_talk_boundary_prevents_multiline_timestamp_borrowing():
+    source = """🎶/歌 💬/トーク
+1曲目：Not A Song Here / Artist
+🐰💬 4:14 Talk / Speaker
+9:00
+Actual Song / Artist
+14:56
+🐰💬 18:00 Talk / Speaker
+Another Title / Artist
+22:36 Next Song / Artist"""
+    items = clean.extract_plain_songs_from_source_timeline(source)
+    assert [(i.timestamp_seconds, i.song) for i in items] == [
+        (540, "Actual Song"), (1356, "Next Song"),
+    ]
+
+
+def test_r21_ambiguous_collapsed_line_not_wholesale_dropped():
+    source = """🎶/歌 💬/トーク
+🐰💬 4:14 Topic 🐰🎶 9:00 Actual Song / Artist"""
+    # Classification of a collapsed layout is intentionally left to semantic
+    # review; it must never discard the later song along with the talk row.
+    assert any(i.song == "Actual Song" for i in clean.extract_plain_songs_from_source_timeline(source))

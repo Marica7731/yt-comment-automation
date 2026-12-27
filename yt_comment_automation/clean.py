@@ -12,7 +12,12 @@ from typing import Optional
 
 from .rules import apply_song_cleanup as apply_unified_rules  # noqa: F401
 from .rules import has_protected_title as rules_has_protected_title  # noqa: F401
-from .rules import is_numbered_yawn_marker, normalize_verified_song_title
+from .rules import (
+    is_declared_talk_icon_prefix,
+    is_explicit_song_talk_icon_legend,
+    is_numbered_yawn_marker,
+    normalize_verified_song_title,
+)
 
 # ---------- 基础文本规整 ----------
 
@@ -806,7 +811,35 @@ def extract_song_artist_core(text: str) -> Optional[dict]:
 # ---------- 非歌曲判定 ----------
 
 
+# R21 boundary: a classified talk row/legend is not a song, nor may a
+# neighboring multiline timeline inherit its timestamp/title across it.
+_CLASSIFIED_TALK_BOUNDARY = "\x00r21-classified-talk"
+
+
+def _split_source_timeline_preserving_talk_boundaries(normalized: str) -> list[str]:
+    source_lines = normalized.split("\n")
+    if not any(is_explicit_song_talk_icon_legend(line) for line in source_lines):
+        return split_collapsed_timeline_lines(normalized)
+
+    lines: list[str] = []
+    for line in source_lines:
+        if is_explicit_song_talk_icon_legend(line):
+            lines.append(_CLASSIFIED_TALK_BOUNDARY)
+            continue
+        positions = find_timestamp_start_positions_in_line(line)
+        # Only an unambiguous single timestamp row with the icon field before
+        # the timestamp is deterministic. Keep collapsed/ambiguous layouts for
+        # ordinary semantic review; never drop a following song accidentally.
+        if len(positions) == 1 and is_declared_talk_icon_prefix(line[:positions[0]]):
+            lines.append(_CLASSIFIED_TALK_BOUNDARY)
+            continue
+        lines.extend(split_collapsed_timeline_line(line))
+    return lines
+
+
 def is_obviously_non_song_text(text: str) -> bool:
+    if text == _CLASSIFIED_TALK_BOUNDARY:
+        return True
     t = strip_weird_leading_chars(text or "")
     t = strip_trailing_visual_decorations(t)
     if not t:
@@ -1187,6 +1220,8 @@ def _extract_song_artist_from_setlist_title_line(text: str) -> Optional[dict]:
 def _find_start_timestamp_after_setlist_title(raw_lines: list[str], start_index: int, max_lookahead: int = 6):
     for j in range(start_index, min(len(raw_lines), start_index + max_lookahead)):
         candidate = strip_weird_leading_chars(raw_lines[j] or "")
+        if candidate == _CLASSIFIED_TALK_BOUNDARY:
+            return None
         if not candidate:
             continue
         if is_likely_translation_only_line(candidate):
@@ -1342,7 +1377,7 @@ def extract_plain_songs_from_source_timeline(text: str) -> list[ParsedSong]:
         return []
     raw_lines = [
         strip_weird_leading_chars(line)
-        for line in split_collapsed_timeline_lines(normalized)
+        for line in _split_source_timeline_preserving_talk_boundaries(normalized)
         if strip_weird_leading_chars(line)
     ]
     numbered_yawn_count = sum(
@@ -1354,7 +1389,7 @@ def extract_plain_songs_from_source_timeline(text: str) -> list[ParsedSong]:
     i = 0
     while i < len(raw_lines):
         line = raw_lines[i]
-        if not line:
+        if not line or line == _CLASSIFIED_TALK_BOUNDARY:
             i += 1
             continue
 

@@ -1,4 +1,4 @@
-"""rules.py 统一规则单元测试（对应 RULES.md R01-R19）。"""
+"""rules.py 统一规则单元测试（对应 RULES.md R01-R21）。"""
 import sys
 from pathlib import Path
 
@@ -139,3 +139,16 @@ def test_r20_verified_title_alias_is_exact():
         ("三ツ矢サイダー", "Aqua Timez"), ("D-tecnoLife", "UVERworld"),
     ]:
         assert rules.normalize_verified_song_title(song, artist) == song
+
+
+def test_r21_only_explicit_source_local_song_talk_legend():
+    assert rules.is_explicit_song_talk_icon_legend("🎶/歌　💬/トーク")
+    assert rules.is_explicit_song_talk_icon_legend("💬️：雑談 | 🎵／歌曲")
+    assert not rules.is_explicit_song_talk_icon_legend("💬/トーク")
+    assert not rules.is_explicit_song_talk_icon_legend("🎶/歌 って 💬/トーク だよ")
+    assert not rules.is_explicit_song_talk_icon_legend("1:20 🎶/歌 💬/トーク")
+    assert rules.is_declared_talk_icon_prefix("🐰💬 ")
+    assert rules.is_declared_talk_icon_prefix("└ 💬️ ")
+    assert not rules.is_declared_talk_icon_prefix("🐰🎶💬 ")
+    assert not rules.is_declared_talk_icon_prefix("歌詞💬 ")
+    assert not rules.is_declared_talk_icon_prefix("💬🐰 ")
