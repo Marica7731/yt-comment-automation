@@ -1,8 +1,11 @@
 import json
+import shlex
+from pathlib import Path
 
 import pytest
 
 from dev import run_youtube_action as runner
+from yt_comment_automation import youtube_action
 
 
 def test_render_targets_has_timestamp_and_comma_separated_ids():
@@ -69,3 +72,28 @@ def test_workflow_uses_push_trigger_secret_and_three_second_gap():
     assert "push -q --force origin HEAD:youtube-action-cache" in workflow
     assert "YOUTUBE_API_KEY" not in workflow
     assert "YOUTUBE_FETCH_BACKEND" not in workflow
+
+
+@pytest.mark.parametrize("video_ids", [
+    "-BgeUKTbVOQ,X5ENToP33PQ,5i5Fhv5s8-w,uFr4gRTOm68,Xe0dpU2B6PM",
+    "-BgeUKTbVOQ",
+    "X5ENToP33PQ,-BgeUKTbVOQ",
+])
+def test_workflow_cli_accepts_leading_hyphen_in_video_ids(monkeypatch, video_ids):
+    workflow = (
+        runner.ROOT / ".github" / "workflows" / "fetch-youtube.yml"
+    ).read_text(encoding="utf-8")
+    # Parse the actual workflow's static shell argument form (the only
+    # variable in these argv tokens is a quoted, comma-separated ID list).
+    line = next(line for line in workflow.splitlines() if "--video-ids" in line)
+    assert line.rstrip().endswith(chr(92))
+    argv = shlex.split(line.rstrip()[:-1].replace("$VIDEO_IDS", video_ids))
+    actual = []
+
+    def fake_run(ids, output_dir):
+        actual.append((ids, output_dir))
+        return {"results": {}, "failures": []}
+
+    monkeypatch.setattr(youtube_action, "run", fake_run)
+    assert youtube_action.main([*argv, "--output-dir", "/tmp/youtube-action"]) == 0
+    assert actual == [(video_ids.split(","), Path("/tmp/youtube-action"))]

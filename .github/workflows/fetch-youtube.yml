@@ -63,7 +63,7 @@ jobs:
             exit 1
           fi
           python -m yt_comment_automation.youtube_action \
-            --video-ids "$VIDEO_IDS" \
+            --video-ids="$VIDEO_IDS" \
             --output-dir /tmp/youtube-action
 
       - name: Upload fetch payload
