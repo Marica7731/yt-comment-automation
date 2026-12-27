@@ -666,3 +666,24 @@ def test_empty_raw_is_marked_raw_fetch_invalid(tmp_path, monkeypatch):
     assert result.status == "raw_fetch_invalid"
     assert "raw_fetch_invalid" in result.error
     assert "pending" in result.detail
+
+
+@pytest.mark.parametrize("message", ["owner's short comment", "0:00:01 01. Song"])
+def test_existing_owner_comment_never_enters_upgrade(tmp_path, monkeypatch, message):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    video = pipeline.collections.CollectionVideo(
+        collection="test", section="test", bvid="BV1234567890", title="test",
+        part_date="2026-12-25", yt_id="abcdefghijk",
+    )
+    monkeypatch.setattr(pipeline.config, "ignore_bvids", lambda: set())
+    monkeypatch.setattr(pipeline.bili_comment, "load_cookie_map", lambda: {})
+    monkeypatch.setattr(pipeline.bili_comment, "find_own_comment",
+                        lambda *_: SimpleNamespace(rpid="42", message=message))
+    forbid = Mock(side_effect=AssertionError("existing owner comment must not reach a writer"))
+    monkeypatch.setattr(pipeline, "_fetch_bili_video_info", forbid)
+    monkeypatch.setattr(pipeline, "_queue_codex_review", forbid)
+    monkeypatch.setattr(pipeline.bili_comment, "delete_comment", forbid)
+    assert pipeline.process_video(video, tmp_path / "yt_raw", False).status == "already_posted"
+    forbid.assert_not_called()

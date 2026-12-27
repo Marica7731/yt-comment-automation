@@ -978,6 +978,8 @@ def republish_corrected(
     的全部门禁（bvid/rpid/bili_jct/DedeUserID==OWNER_MID/aid/归属/内容一致），
     删除失败则不重发。
     """
+    if reviewer in {"archive-auto", "archive-auto-correction"}:
+        raise RuntimeError("自动归档不得删除或替换已有评论")
     item = load_comment(bvid, data_dir)
     if item.get("status") not in {"applied", "applied_unverified"}:
         raise RuntimeError(f"{bvid} 当前状态 {item.get('status')} 不允许修正重发")
@@ -993,6 +995,8 @@ def republish_corrected(
     item = load_comment(bvid, data_dir)
     now = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     item.pop("verification", None)
+    item.pop("existing_rpid", None)
+    item["upgrade_mode"] = False
     correction_count = int(item.get("correction_count") or 0) + 1
     previous_history = list(dict.fromkeys(
         [str(x) for x in item.get("previous_rpids") or [] if str(x).strip()] + deleted
@@ -1031,6 +1035,8 @@ def apply_comment(
     messages = [str(m) for m in item.get("approved_messages") or [] if str(m).strip()]
     if item.get("status") != "approved" or not messages:
         raise RuntimeError(f"{bvid} 尚未通过审核或没有已审核内容")
+    if item.get("upgrade_mode") or item.get("existing_rpid"):
+        raise RuntimeError(f"{bvid} 已有评论，保留原样；旧的升级草稿不可发布")
     if dry_run:
         return {"bvid": bvid, "status": "dry_run", "messages": messages}
 
@@ -1043,20 +1049,18 @@ def apply_comment(
         item.update({"status": "approved", "error": error, "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
         _write_json(data_path, item)
         raise RuntimeError(error) from err
+    if item.get("reviewer") == "archive-auto":
+        owner = str(config.owner_mid())
+        if str(cookies.get("DedeUserID", "")) != owner:
+            raise RuntimeError(f"{bvid} 自动归档评论账号校验失败，拒绝发布")
+        comments = bili_comment.list_comments(bvid, cookies)
+        if len(comments) >= 60 or any(str(c.mid) == owner for c in comments):
+            raise RuntimeError(f"{bvid} 本账号已有评论或评论列表未完整检查，保留原样")
     item["approved_messages"] = messages
     item["song_count"] = _count_song_lines(messages)
     item["status"] = "applying"
     item["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     _write_json(data_path, item)
-
-    if bool(item.get("upgrade_mode")):
-        for cm in bili_comment.find_own_comments(bvid, cookies):
-            resp = bili_comment.delete_comment(bvid, cm.rpid, cookies)
-            if resp.get("code") != 0:
-                error = f"删除旧评论失败: rpid={cm.rpid} code={resp.get('code')}"
-                item.update({"status": "approved", "error": error, "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
-                _write_json(data_path, item)
-                raise RuntimeError(error)
 
     rpids: list[str] = []
     failures: list[str] = []

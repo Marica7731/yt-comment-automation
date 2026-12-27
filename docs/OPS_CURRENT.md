@@ -141,4 +141,4 @@ At 22:00 and 04:00 Beijing time, Codex audits both sides:
 Quiet operation is the default: no action and no unexplained anomaly means no
 notification.
 
-Exact newly arrived archive sections are tracked independently from processed.json; archive-late-state.json records missing BV bindings, protection and diagnostic reason codes. Near-tail duration mismatch is still held, not silently allowed. A verified prior own single comment with no interactions can be corrected through the existing guarded replacement; all other existing and ambiguous cases are preserved.
+Exact newly arrived archive sections are tracked independently from processed.json; archive-late-state.json records missing BV bindings, protection and diagnostic reason codes. Near-tail duration mismatch is still held, not silently allowed. As of 2026-12-28, any existing own comment is preserved verbatim, regardless of content, count, or interactions. Late archives only update the local ledger, and old queued upgrades cannot publish. First-time archive apply rechecks for an existing own comment immediately before writing.

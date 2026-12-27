@@ -1676,3 +1676,38 @@ def test_r20_actual_approve_cli_uses_rule_without_publishing(tmp_path):
     assert stored["approved_messages"] == [raw.replace("G-行為", "G行為")]
     assert stored["song_count"] == 2
     assert not stored.get("rpids")
+
+
+def test_apply_refuses_legacy_upgrade_without_cookie_or_writes(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    item = {"status": "approved", "approved_messages": ["0:00:01 01. Song"],
+            "upgrade_mode": True, "existing_rpid": "42"}
+    monkeypatch.setattr(review, "load_comment", lambda *_: item)
+    forbid = Mock(side_effect=AssertionError("legacy upgrade must not reach external actions"))
+    monkeypatch.setattr(review.bili_comment, "load_cookie_map", forbid)
+    monkeypatch.setattr(review.bili_comment, "delete_comment", forbid)
+    monkeypatch.setattr(review.bili_comment, "post_comment_with_replies", forbid)
+    with pytest.raises(RuntimeError, match="已有评论"):
+        review.apply_comment("BV1234567890", tmp_path)
+    assert item["status"] == "approved"
+    forbid.assert_not_called()
+
+
+def test_archive_apply_preserves_owner_comment_added_after_approval(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    item = {"status": "approved", "approved_messages": ["0:00:01 01. Song"],
+            "reviewer": "archive-auto"}
+    monkeypatch.setattr(review, "load_comment", lambda *_: item)
+    monkeypatch.setattr(review.config, "owner_mid", lambda: "123")
+    monkeypatch.setattr(review.bili_comment, "load_cookie_map", lambda: {"DedeUserID": "123"})
+    monkeypatch.setattr(review.bili_comment, "list_comments", lambda *_: [SimpleNamespace(mid="123")])
+    forbid = Mock(side_effect=AssertionError("newly found owner comment must be preserved"))
+    monkeypatch.setattr(review.bili_comment, "delete_comment", forbid)
+    monkeypatch.setattr(review.bili_comment, "post_comment_with_replies", forbid)
+    with pytest.raises(RuntimeError, match="已有评论"):
+        review.apply_comment("BV1234567890", tmp_path)
+    assert item["status"] == "approved"
+    forbid.assert_not_called()

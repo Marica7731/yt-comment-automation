@@ -668,30 +668,24 @@ def process_video(video: collections.CollectionVideo, cache_dir: Path, dry_run: 
         result.detail = "忽略列表（用户指定）"
         return result
 
-    # 1. 本账号已有评论：不是"直接跳过"，而是区分两种情况
-    #    - 已发"足量"歌单（≥阈值）→ 直接跳过
-    #    - 已发"低质量"歌单（<阈值，可能是 1 首/错误）→ 进入升级模式：
-    #      继续抓 YouTube，若出现更全歌单则删旧发新（质量升级），否则保留原样
+    # 1. Preserve every existing author comment, even a short/manual one.
+    #    Exact archives are only an automatic source for first-time comments.
     try:
         existing = bili_comment.find_own_comment(video.bvid, cookies)
     except Exception as err:  # noqa: BLE001
-        logger.warning("[%s] 检查已有评论失败: %s", video.bvid, err)
-        existing = None
-    upgrade_mode = False
-    existing_rpid = ""
-    if existing:
-        existing_count = _count_own_songlist_lines(existing.message)
-        if existing_count >= UPGRADE_THRESHOLD:
-            # 歌单已补足，不再需要 Action 供给新鲜缓存，摘除台账避免无限增长。
+        logger.warning("[%s] existing-comment check failed: %s", video.bvid, err)
+        result.status = "error"
+        result.error = f"无法确认已有评论状态，未发布: {err}"
+        return result
+    if existing is not None:
+        if not dry_run:
             forget_upgrade_target(cache_dir.parent, video.yt_id)
             youtube_cache_sync.mark_processed(cache_dir.parent, video.yt_id)
-            result.status = "already_posted"
-            result.detail = f"rpid={existing.rpid} 已发 {existing_count} 首（足量）"
-            return result
-        # 已发歌单很少 → 升级候选
-        upgrade_mode = True
-        existing_rpid = existing.rpid
-        logger.info("[%s] 已发仅 %d 首（<阈值），进入质量升级检查", video.bvid, existing_count)
+        result.status = "already_posted"
+        result.detail = f"rpid={existing.rpid} 本账号已有评论，原样保留"
+        return result
+    upgrade_mode = False
+    existing_rpid = ""
     # 2. 确定 YouTube ID（part 字段优先，简介首行校验）；顺带拿完整简介与分P列表
     yt_id = video.yt_id
     desc = ""
@@ -1086,7 +1080,7 @@ def run_pipeline(
     videos = collections.fetch_all_collections()
     logger.info("合集共 %d 个视频", len(videos))
 
-    # Detect late exact archives even when their BV is already in processed.json.
+    # Track late exact archives even for already posted BVs; never replace their comments.
     if mode == "incremental" and not dry_run and config.get("ARCHIVE_AUTO_PUBLISH", "0") == "1" and config.song_serch_lyrics_root():
         from . import late_archive
         root = config.song_serch_lyrics_root()
