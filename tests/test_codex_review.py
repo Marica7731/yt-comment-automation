@@ -828,6 +828,7 @@ def test_comment_apply_marks_processed_and_verifies(tmp_path: Path, monkeypatch)
             self.mid = "3546597260528367"
 
     monkeypatch.setattr(review.bili_comment, "load_cookie_map", lambda: {"bili_jct": "csrf"})
+    monkeypatch.setattr(review.bili_comment, "ensure_no_own_comment_for_publish", lambda *_: None)
     monkeypatch.setattr(
         review.bili_comment,
         "post_comment_with_replies",
@@ -1703,7 +1704,8 @@ def test_archive_apply_preserves_owner_comment_added_after_approval(tmp_path, mo
     monkeypatch.setattr(review, "load_comment", lambda *_: item)
     monkeypatch.setattr(review.config, "owner_mid", lambda: "123")
     monkeypatch.setattr(review.bili_comment, "load_cookie_map", lambda: {"DedeUserID": "123"})
-    monkeypatch.setattr(review.bili_comment, "list_comments", lambda *_: [SimpleNamespace(mid="123")])
+    monkeypatch.setattr(review.bili_comment, "get_aid", lambda *_: 7)
+    monkeypatch.setattr(review.bili_comment, "_request_json", lambda *_: {"code": 0, "data": {"page": {"num": 1, "size": 20, "count": 1}, "replies": [{"rpid": 42, "member": {"mid": 123}}]}})
     forbid = Mock(side_effect=AssertionError("newly found owner comment must be preserved"))
     monkeypatch.setattr(review.bili_comment, "delete_comment", forbid)
     monkeypatch.setattr(review.bili_comment, "post_comment_with_replies", forbid)

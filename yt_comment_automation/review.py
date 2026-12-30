@@ -1049,13 +1049,13 @@ def apply_comment(
         item.update({"status": "approved", "error": error, "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
         _write_json(data_path, item)
         raise RuntimeError(error) from err
-    if item.get("reviewer") == "archive-auto":
-        owner = str(config.owner_mid())
-        if str(cookies.get("DedeUserID", "")) != owner:
-            raise RuntimeError(f"{bvid} 自动归档评论账号校验失败，拒绝发布")
-        comments = bili_comment.list_comments(bvid, cookies)
-        if len(comments) >= 60 or any(str(c.mid) == owner for c in comments):
-            raise RuntimeError(f"{bvid} 本账号已有评论或评论列表未完整检查，保留原样")
+    try:
+        bili_comment.ensure_no_own_comment_for_publish(bvid, cookies)
+    except Exception as err:  # noqa: BLE001
+        error = f"发布前评论保留门禁: {err}"
+        item.update({"status": "approved", "error": error, "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
+        _write_json(data_path, item)
+        raise RuntimeError(error) from err
     item["approved_messages"] = messages
     item["song_count"] = _count_song_lines(messages)
     item["status"] = "applying"

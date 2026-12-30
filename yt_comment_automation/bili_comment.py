@@ -141,6 +141,64 @@ def list_comments(bvid: str, cookies: dict[str, str], max_pages: int = 3) -> lis
     return out
 
 
+def ensure_no_own_comment_for_publish(bvid: str, cookies: dict[str, str], max_pages: int = 3) -> None:
+    """Fail closed on owner comments or incomplete top-level pagination before a POST."""
+    owner = str(config.owner_mid())
+    if not owner or str(cookies.get("DedeUserID", "")) != owner:
+        raise RuntimeError(f"{bvid} 评论账号校验失败，拒绝发布")
+    aid = get_aid(bvid, cookies)
+    seen: set[str] = set()
+    expected_count = None
+    for page in range(1, max_pages + 1):
+        url = f"{REPLY_LIST_API}?type=1&oid={aid}&sort=2&pn={page}&ps=20"
+        data = _request_json(url, cookies, f"https://www.bilibili.com/video/{bvid}")
+        payload = data.get("data") if isinstance(data, dict) and data.get("code") == 0 else None
+        def incomplete():
+            raise RuntimeError(f"{bvid} 评论列表未完整检查，拒绝发布")
+        def check_owner(rep):
+            if not isinstance(rep, dict):
+                incomplete()
+            member = rep.get("member")
+            mid = str(member.get("mid") or "") if isinstance(member, dict) else ""
+            rpid = str(rep.get("rpid") or "")
+            if not mid or not rpid:
+                incomplete()
+            if mid == owner:
+                raise RuntimeError(f"{bvid} 本账号已有评论，保留原样")
+            return rpid
+        if not isinstance(payload, dict) or "replies" not in payload:
+            incomplete()
+        replies = payload["replies"]
+        upper = payload.get("upper")
+        if isinstance(upper, dict) and upper.get("top") is not None:
+            check_owner(upper["top"])
+        meta = payload.get("page")
+        if not isinstance(meta, dict):
+            incomplete()
+        count, size, num = meta.get("count"), meta.get("size"), meta.get("num")
+        if (type(count) is not int or count < 0 or type(size) is not int
+                or size != 20 or type(num) is not int or num != page):
+            incomplete()
+        if expected_count is None:
+            expected_count = count
+        elif expected_count != count:
+            incomplete()
+        if replies is None and count == 0:
+            replies = []  # explicit null replies is only empty when page metadata proves zero
+        if not isinstance(replies, list):
+            incomplete()
+        for rep in replies:
+            rpid = check_owner(rep)
+            if rpid in seen:
+                incomplete()
+            seen.add(rpid)
+        if len(replies) != min(size, max(0, count - (page - 1) * size)):
+            incomplete()
+        if len(seen) == count:
+            return
+    raise RuntimeError(f"{bvid} 评论列表未完整检查，拒绝发布")
+
+
 def find_own_comment(bvid: str, cookies: dict[str, str]) -> BiliComment | None:
     """检查本账号（owner）是否已在视频下发布过评论。
 
