@@ -1124,11 +1124,18 @@ def test_cleanup_duplicates_then_retry_without_artist(tmp_path: Path, monkeypatc
     review.queue_comment(payload, tmp_path)
     review.approve_comment("BV1CleanupRetry", payload["draft_messages"], tmp_path)
     item = review.load_comment("BV1CleanupRetry", tmp_path)
-    item.update({"status": "applied_unverified", "rpids": ["r-new"], "previous_rpids": ["r-old1", "r-old2"]})
+    item.update({"status": "applied_unverified", "rpids": ["101"], "previous_rpids": ["102", "103"]})
     review._write_json(review.review_dir(tmp_path) / "BV1CleanupRetry.json", item)
 
     deleted = []
-    monkeypatch.setattr(review.bili_comment, "load_cookie_map", lambda: {"bili_jct": "csrf"})
+    monkeypatch.setattr(review.config, "owner_mid", lambda: "owner")
+    monkeypatch.setattr(review.bili_comment, "load_cookie_map", lambda: {"bili_jct": "csrf", "DedeUserID": "owner"})
+    monkeypatch.setattr(review.bili_comment, "get_aid", lambda *_: 7)
+    def raw(*_):
+        ids=[rpid for rpid in ("101","102","103") if rpid not in deleted]
+        return {"code":0,"data":{"page":{"num":1,"size":20,"count":len(ids)},"replies":[{"rpid":rpid,"member":{"mid":"owner"}} for rpid in ids]}}
+    monkeypatch.setattr(review.bili_comment,"_request_json",raw)
+    monkeypatch.setattr(review.bili_comment,"find_comment_by_rpid",lambda b,r,c: {"exists":False,"code":12006} if r in deleted else {"exists":True,"code":0,"mid":"owner","message":payload["draft_messages"][0]})
     monkeypatch.setattr(
         review.bili_comment,
         "delete_comment",
@@ -1136,10 +1143,10 @@ def test_cleanup_duplicates_then_retry_without_artist(tmp_path: Path, monkeypatc
     )
     captured = []
 
-    def fake_apply(bvid, data_dir=None, dry_run=False):
+    def fake_apply(bvid, data_dir=None, dry_run=False, **kw):
         current = review.load_comment(bvid, data_dir)
         captured.append(current["approved_messages"])
-        current.update({"status": "applied", "rpids": ["r-clean"]})
+        current.update({"status": "applied", "rpids": ["r-clean"], "verification": {"ok": True}})
         review._write_json(review.review_dir(data_dir) / f"{bvid}.json", current)
         return current
 
@@ -1147,10 +1154,10 @@ def test_cleanup_duplicates_then_retry_without_artist(tmp_path: Path, monkeypatc
 
     result = review.cleanup_duplicates_and_retry_without_artist("BV1CleanupRetry", tmp_path)
 
-    assert deleted == ["r-new", "r-old1", "r-old2"]
+    assert deleted == ["101", "102", "103"]
     assert captured == [["0:01:00 01. A"]]
     assert result["status"] == "applied"
-    assert result["deleted_rpids"] == ["r-new", "r-old1", "r-old2"]
+    assert result["deleted_rpids"] == ["101", "102", "103"]
 
 
 def test_cleanup_delete_only_removes_comment_without_republish(tmp_path: Path, monkeypatch):
@@ -1471,6 +1478,8 @@ def test_republish_corrected_deletes_old_then_reposts(tmp_path: Path, monkeypatc
     )
     monkeypatch.setattr(review.bili_comment, "get_aid", lambda bvid, cookies: 42)
 
+    monkeypatch.setattr(review.bili_comment,"_request_json",lambda *_:{"code":0,"data":{"page":{"num":1,"size":20,"count":1},"replies":[{"rpid":123456,"member":{"mid":"owner"}}]}})
+
     class Comment:
         rpid = "123456"
         mid = "owner"
@@ -1486,7 +1495,7 @@ def test_republish_corrected_deletes_old_then_reposts(tmp_path: Path, monkeypatc
         lambda bvid, rpid, cookies: (
             {"exists": False, "code": 12006}
             if deleted
-            else {"exists": True, "mid": "owner", "message": message}
+            else {"exists": True, "code":0, "mid": "owner", "message": message}
         ),
     )
     monkeypatch.setattr(
@@ -1498,8 +1507,8 @@ def test_republish_corrected_deletes_old_then_reposts(tmp_path: Path, monkeypatc
     monkeypatch.setattr(
         review,
         "apply_comment",
-        lambda bvid, data_dir=None: published.append(review.load_comment(bvid, data_dir))
-        or {"bvid": bvid, "status": "applied"},
+        lambda bvid, data_dir=None, **kw: published.append(review.load_comment(bvid, data_dir))
+        or dict(published[-1], status="applied", verification={"ok": True}),
     )
 
     result = review.republish_corrected("BV1Republish", [corrected], tmp_path)
@@ -1633,12 +1642,12 @@ def test_republish_corrected_allows_consecutive_explicit_corrections(tmp_path: P
     delete_calls = []
     monkeypatch.setattr(
         review,
-        "_delete_applied_comment_only",
-        lambda called_bvid, data_dir=None: delete_calls.append(called_bvid)
-        or {"deleted_rpids": ["current-rpid"]},
+        "_delete_replacement_targets",
+        lambda called_bvid, item, messages, rpids, data_dir: delete_calls.append(called_bvid)
+        or ["current-rpid"],
     )
 
-    def fake_apply(called_bvid, data_dir=None, dry_run=False):
+    def fake_apply(called_bvid, data_dir=None, dry_run=False, **kw):
         current = review.load_comment(called_bvid, data_dir)
         current.update({"status": "applied", "verification": {"ok": True}})
         review._write_json(review.review_dir(data_dir) / f"{called_bvid}.json", current)

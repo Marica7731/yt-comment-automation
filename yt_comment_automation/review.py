@@ -896,6 +896,143 @@ def _delete_applied_comment_only(bvid: str, data_dir: Path | None = None) -> dic
     return item
 
 
+def _prepare_replacement(
+    bvid: str, item: dict[str, Any], messages: list[str], rpids: list[str]
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Read-only preflight for explicit delete-and-republish, never for delete-only."""
+    if item.get("replacement_delete_uncertain") or item.get("replacement_requires_reconcile"):
+        raise RuntimeError(f"{bvid} 先前删除状态不确定或替换待核对，必须核对回执，不得自动重试")
+    if not rpids or any(not re.fullmatch(r"[1-9][0-9]*", rpid) for rpid in rpids):
+        raise RuntimeError(f"{bvid} 缺少可确认的顶层删除目标")
+    old = [str(m) for m in item.get("approved_messages") or [] if str(m).strip()]
+    if not old or not messages:
+        raise RuntimeError(f"{bvid} 缺少已审核内容或修正文案")
+    cookies = bili_comment.load_cookie_map()
+    owner = str(config.owner_mid()).strip()
+    if not owner or str(cookies.get("DedeUserID") or "").strip() != owner or not str(cookies.get("bili_jct") or "").strip():
+        raise RuntimeError(f"{bvid} 删除账号校验失败，保留原样")
+    normalized = _normalize_publish_batches(bvid, messages, cookies)
+    if not normalized or not _count_song_lines(normalized):
+        raise RuntimeError(f"{bvid} 规范化后缺少可发布歌曲，保留原样")
+    if [_normalize_comment_for_compare(m) for m in normalized] == [_normalize_comment_for_compare(m) for m in old]:
+        raise RuntimeError(f"{bvid} 规范化后与原发布内容相同，拒绝重发")
+    if any(not bili_comment.split_message_by_lines(m) or any(len(seg) > bili_comment.COMMENT_LENGTH_LIMIT for seg in bili_comment.split_message_by_lines(m)) for m in normalized):
+        raise RuntimeError(f"{bvid} 规范化后评论分段无效，保留原样")
+    expected = {
+        _normalize_comment_for_compare(segments[0])
+        for m in old if (segments := bili_comment.split_message_by_lines(m))
+    }
+    if not expected or "" in expected:
+        raise RuntimeError(f"{bvid} 缺少可核验的旧评论内容")
+    actual: dict[str, str] = {}
+    for rpid in rpids:
+        check = bili_comment.find_comment_by_rpid(bvid, rpid, cookies)
+        text = _normalize_comment_for_compare(str(check.get("message") or ""))
+        if not check.get("exists") or check.get("code") != 0 or str(check.get("mid") or "") != owner or text not in expected:
+            raise RuntimeError(f"{bvid} 目标 rpid={rpid} 归属或内容不一致，保留原样")
+        actual[rpid] = text
+    if set(actual.values()) != expected:
+        raise RuntimeError(f"{bvid} 已审核主评论未全部匹配，保留原样")
+    bili_comment.ensure_exact_own_comments_for_replacement(bvid, cookies, set(rpids))
+    return cookies, actual
+
+
+def _delete_replacement_targets(
+    bvid: str, item: dict[str, Any], messages: list[str], rpids: list[str], data_dir: Path | None
+) -> list[str]:
+    """Only explicit replacement: persist uncertainty before any delete and fail closed."""
+    cookies, expected = _prepare_replacement(bvid, item, messages, rpids)
+    data_path = review_dir(data_dir) / f"{bvid}.json"
+    deleted: list[str] = []
+    results: list[dict[str, Any]] = []
+    failures: list[str] = []
+    history = [str(x) for x in item.get("deleted_rpids") or [] if str(x).strip()]
+
+    def save(uncertain: bool) -> None:
+        item.update({
+            "status": "applied_unverified" if uncertain else "deleted",
+            "rpids": [rpid for rpid in rpids if rpid not in deleted],
+            "deleted_rpids": list(dict.fromkeys(history + deleted)),
+            "cleanup_failures": failures.copy(), "delete_results": results.copy(),
+            "replacement_delete_uncertain": uncertain,
+            "replacement_delete_verified": not uncertain,
+            "verification": {
+                "ok": False,
+                "detail": "替换期间旧发布验收失效；删除状态待核对" if uncertain else "旧评论删除已确认，新评论尚未发布",
+                "checked_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            },
+            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        })
+        _write_json(data_path, item)
+
+    item.update({
+        "replacement_requires_reconcile": True,
+        "replacement_old_messages": list(item.get("approved_messages") or []),
+        "replacement_requested_messages": list(messages),
+        "replacement_publish_state": "deleting",
+        "replacement_post_attempted": False,
+        "replacement_post_receipts": [],
+    })
+    save(True)  # process loss during deletion is not an invitation to retry
+    for rpid in rpids:
+        receipt: dict[str, Any] = {"rpid": rpid}
+        results.append(receipt)
+        try:
+            if deleted:
+                # Re-check remaining exact targets if a prior delete changed the list.
+                bili_comment.ensure_exact_own_comments_for_replacement(bvid, cookies, set(rpids) - set(deleted))
+                check = bili_comment.find_comment_by_rpid(bvid, rpid, cookies)
+                if not check.get("exists") or check.get("code") != 0 or str(check.get("mid") or "") != str(config.owner_mid()) or _normalize_comment_for_compare(str(check.get("message") or "")) != expected[rpid]:
+                    raise RuntimeError("剩余目标归属或内容发生变化")
+            response = bili_comment.delete_comment(bvid, rpid, cookies)
+            receipt["response"] = response
+            if response.get("code") != 0:
+                raise RuntimeError(f"删除接口 code={response.get('code')}")
+            check = bili_comment.find_comment_by_rpid(bvid, rpid, cookies)
+            receipt["post_delete"] = {"exists": check.get("exists"), "code": check.get("code")}
+            if check.get("exists") is not False or check.get("code") != 12006:
+                raise RuntimeError("删除后未得到明确不存在回执(code=12006)")
+            deleted.append(rpid)
+            save(True)
+        except Exception as err:  # noqa: BLE001
+            failures.append(f"{rpid}: {err}")
+            save(True)
+            raise RuntimeError("替换删除结果待核对，拒绝重发: " + "; ".join(failures)) from err
+    item["replacement_publish_state"] = "pending"
+    save(False)
+    return deleted
+
+
+def _apply_confirmed_replacement(bvid: str, data_dir: Path | None) -> dict[str, Any]:
+    """One explicit post attempt after deletion; failures require reconciliation."""
+    data_path = review_dir(data_dir) / f"{bvid}.json"
+    try:
+        result = apply_comment(bvid, data_dir=data_dir, _replacement_attempt=True)
+    except Exception as err:  # noqa: BLE001
+        result = load_comment(bvid, data_dir)
+        result.update({
+            "status": "applied_unverified",
+            "replacement_requires_reconcile": True,
+            "replacement_publish_state": "post_attempted_unverified" if result.get("replacement_post_attempted") else "blocked_before_post",
+            "replacement_publish_failure": str(err),
+            "verification": {"ok": False, "detail": str(err), "checked_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")},
+            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        })
+        _write_json(data_path, result)
+        raise
+    verified = result.get("status") == "applied" and (result.get("verification") or {}).get("ok") is True
+    result.update({
+        "replacement_requires_reconcile": not verified,
+        "replacement_publish_state": "verified" if verified else "post_attempted_unverified",
+        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+    })
+    if not verified:
+        result["status"] = "applied_unverified"
+        result["replacement_publish_failure"] = str((result.get("verification") or {}).get("detail") or "新评论尚未验收")
+    _write_json(data_path, result)
+    return result
+
+
 def cleanup_duplicates_and_retry_without_artist(
     bvid: str, data_dir: Path | None = None, delete_only: bool = False
 ) -> dict[str, Any]:
@@ -915,36 +1052,11 @@ def cleanup_duplicates_and_retry_without_artist(
     rpids = list(dict.fromkeys([str(x) for x in (item.get("rpids") or []) + (item.get("previous_rpids") or []) if x]))
     if not rpids:
         raise RuntimeError(f"{bvid} 没有可清理的 rpid")
-    cookies = bili_comment.load_cookie_map()
-    deleted: list[str] = []
-    failures: list[str] = []
-    for rpid in rpids:
-        try:
-            response = bili_comment.delete_comment(bvid, rpid, cookies)
-        except Exception as err:  # noqa: BLE001
-            failures.append(f"{rpid}: {err}")
-            continue
-        if response.get("code") == 0:
-            deleted.append(rpid)
-        else:
-            failures.append(f"{rpid}: code={response.get('code')} msg={response.get('message')}")
-    if failures:
-        now = time.strftime("%Y-%m-%dT%H:%M:%S%z")
-        item.update(
-            {
-                "status": "applied_unverified",
-                "deleted_rpids": deleted,
-                "cleanup_failures": failures,
-                "updated_at": now,
-            }
-        )
-        _write_json(review_dir(data_dir) / f"{bvid}.json", item)
-        raise RuntimeError("重复评论清理失败: " + "; ".join(failures))
-
     messages = [str(m) for m in item.get("approved_messages") or [] if str(m).strip()]
     stripped = [_strip_artist_suffix(message) for message in messages]
     if not stripped or stripped == messages:
         raise RuntimeError(f"{bvid} 没有可去除的歌手后缀")
+    deleted = _delete_replacement_targets(bvid, item, stripped, rpids, data_dir)
     item.update(
         {
             "status": "approved",
@@ -952,7 +1064,7 @@ def cleanup_duplicates_and_retry_without_artist(
             "song_count": _count_song_lines(stripped),
             "rpids": [],
             "previous_rpids": rpids,
-            "deleted_rpids": deleted,
+            "deleted_rpids": list(dict.fromkeys([str(x) for x in item.get("deleted_rpids") or []] + deleted)),
             "cleanup_failures": [],
             "without_artist_retried": True,
             "retry_reason": "清理带歌手重复评论后，发布一条不带歌手版本",
@@ -960,7 +1072,7 @@ def cleanup_duplicates_and_retry_without_artist(
         }
     )
     _write_json(review_dir(data_dir) / f"{bvid}.json", item)
-    return apply_comment(bvid, data_dir=data_dir)
+    return _apply_confirmed_replacement(bvid, data_dir)
 
 
 def republish_corrected(
@@ -974,9 +1086,8 @@ def republish_corrected(
 
     与 cleanup-retry-without-artist 的区别：那条路径只接受「去歌手」这一种修正，
     且要求 applied_unverified；本路径用于内容本身写错（如时间戳格式选错）时，
-    用重新拟定的文案替换已发布评论。删除仍复用 _delete_applied_comment_only
-    的全部门禁（bvid/rpid/bili_jct/DedeUserID==OWNER_MID/aid/归属/内容一致），
-    删除失败则不重发。
+    用重新拟定的文案替换已发布评论。删除前须预检规范化、完整顶层列表、
+    账号及目标内容；删除结果不确定则保留回执，禁止重发。
     """
     if reviewer in {"archive-auto", "archive-auto-correction"}:
         raise RuntimeError("自动归档不得删除或替换已有评论")
@@ -990,8 +1101,8 @@ def republish_corrected(
     if corrected == old_messages:
         raise RuntimeError(f"{bvid} 修正文案与原发布内容相同，拒绝重发")
 
-    deleted_item = _delete_applied_comment_only(bvid, data_dir=data_dir)
-    deleted = [str(x) for x in deleted_item.get("deleted_rpids") or [] if str(x).strip()]
+    rpids = list(dict.fromkeys(str(x) for x in item.get("rpids") or [] if str(x).strip()))
+    deleted = _delete_replacement_targets(bvid, item, corrected, rpids, data_dir)
     item = load_comment(bvid, data_dir)
     now = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     item.pop("verification", None)
@@ -1022,21 +1133,28 @@ def republish_corrected(
         }
     )
     _write_json(review_dir(data_dir) / f"{bvid}.json", item)
-    return apply_comment(bvid, data_dir=data_dir)
+    return _apply_confirmed_replacement(bvid, data_dir)
 
 
 def apply_comment(
     bvid: str,
     data_dir: Path | None = None,
     dry_run: bool = False,
+    *, _replacement_attempt: bool = False,
 ) -> dict[str, Any]:
     """把已审核歌单交给 WDC 的 B 站接口发布，回读评论区并记录结果。"""
     item = load_comment(bvid, data_dir)
+    if item.get("replacement_requires_reconcile") and not _replacement_attempt:
+        raise RuntimeError(f"{bvid} 先前删除状态不确定或替换待核对，必须核对回执，不得自动重试")
+    if _replacement_attempt and not (item.get("replacement_requires_reconcile") and item.get("replacement_delete_verified") and item.get("replacement_publish_state") == "pending"):
+        raise RuntimeError(f"{bvid} 未完成本次替换删除验收，拒绝重发")
     messages = [str(m) for m in item.get("approved_messages") or [] if str(m).strip()]
     if item.get("status") != "approved" or not messages:
         raise RuntimeError(f"{bvid} 尚未通过审核或没有已审核内容")
     if item.get("upgrade_mode") or item.get("existing_rpid"):
         raise RuntimeError(f"{bvid} 已有评论，保留原样；旧的升级草稿不可发布")
+    if item.get("replacement_delete_uncertain"):
+        raise RuntimeError(f"{bvid} 先前删除状态不确定，必须核对回执，不得自动重试")
     if dry_run:
         return {"bvid": bvid, "status": "dry_run", "messages": messages}
 
@@ -1059,6 +1177,9 @@ def apply_comment(
     item["approved_messages"] = messages
     item["song_count"] = _count_song_lines(messages)
     item["status"] = "applying"
+    if _replacement_attempt:
+        item["replacement_post_attempted"] = True
+        item["replacement_publish_state"] = "post_attempted_unverified"
     item["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     _write_json(data_path, item)
 
@@ -1067,6 +1188,12 @@ def apply_comment(
     segments = 0
     for idx, message in enumerate(messages, 1):
         responses = bili_comment.post_comment_with_replies(bvid, message, cookies)
+        if _replacement_attempt:
+            item["replacement_post_receipts"].append({"part": idx, "responses": [
+                {"code": r.get("code"), "rpid": str((r.get("data") or {}).get("rpid") or "")}
+                for r in responses or [] if isinstance(r, dict)
+            ]})
+            _write_json(data_path, item)
         if not responses:
             failures.append(f"P{idx}:无响应")
             continue

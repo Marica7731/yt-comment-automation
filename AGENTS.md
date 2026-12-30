@@ -49,3 +49,4 @@
 - 删除评论只能用项目已有的删除流程。归属不清楚时不要删除。
 - 不要为“更安全”额外拦住已通过以上规则和检查的正常发布，也不要跳过无归档审核、归档确定性校验或真实回读。
 
+- Explicit delete-and-republish is a separately authorized operation: first verify full pagination, exact own top-level IDs and old content, and valid changed replacement text. Persist deletion/POST reconciliation receipts; uncertain replacement may not be automatically retried. See docs/OPS_CURRENT.md.

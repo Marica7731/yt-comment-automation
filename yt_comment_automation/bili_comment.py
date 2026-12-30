@@ -143,12 +143,30 @@ def list_comments(bvid: str, cookies: dict[str, str], max_pages: int = 3) -> lis
 
 def ensure_no_own_comment_for_publish(bvid: str, cookies: dict[str, str], max_pages: int = 3) -> None:
     """Fail closed on owner comments or incomplete top-level pagination before a POST."""
+    _ensure_exact_own_comment_set(bvid, cookies, set(), max_pages)
+
+
+def ensure_exact_own_comments_for_replacement(
+    bvid: str, cookies: dict[str, str], expected_rpids: set[str], max_pages: int = 3
+) -> None:
+    """Require a complete top-level listing with exactly the authorized deletion targets."""
+    if not expected_rpids or any(not re.fullmatch(r"[1-9][0-9]*", rpid) for rpid in expected_rpids):
+        raise RuntimeError(f"{bvid} 缺少可确认的顶层删除目标")
+    _ensure_exact_own_comment_set(bvid, cookies, expected_rpids, max_pages)
+
+
+def _ensure_exact_own_comment_set(
+    bvid: str, cookies: dict[str, str], expected_rpids: set[str], max_pages: int
+) -> None:
     owner = str(config.owner_mid())
     if not owner or str(cookies.get("DedeUserID", "")) != owner:
         raise RuntimeError(f"{bvid} 评论账号校验失败，拒绝发布")
     aid = get_aid(bvid, cookies)
+    if expected_rpids and (type(aid) is not int or aid <= 0):
+        raise RuntimeError(f"{bvid} 非法视频 aid，拒绝替换")
     seen: set[str] = set()
     expected_count = None
+    found_owner: set[str] = set()
     for page in range(1, max_pages + 1):
         url = f"{REPLY_LIST_API}?type=1&oid={aid}&sort=2&pn={page}&ps=20"
         data = _request_json(url, cookies, f"https://www.bilibili.com/video/{bvid}")
@@ -164,7 +182,9 @@ def ensure_no_own_comment_for_publish(bvid: str, cookies: dict[str, str], max_pa
             if not mid or not rpid:
                 incomplete()
             if mid == owner:
-                raise RuntimeError(f"{bvid} 本账号已有评论，保留原样")
+                if rpid not in expected_rpids:
+                    raise RuntimeError(f"{bvid} 本账号已有其他评论，保留原样" if expected_rpids else f"{bvid} 本账号已有评论，保留原样")
+                found_owner.add(rpid)
             return rpid
         if not isinstance(payload, dict) or "replies" not in payload:
             incomplete()
@@ -195,6 +215,8 @@ def ensure_no_own_comment_for_publish(bvid: str, cookies: dict[str, str], max_pa
         if len(replies) != min(size, max(0, count - (page - 1) * size)):
             incomplete()
         if len(seen) == count:
+            if found_owner != expected_rpids:
+                raise RuntimeError(f"{bvid} 顶层删除目标未完整确认，拒绝替换")
             return
     raise RuntimeError(f"{bvid} 评论列表未完整检查，拒绝发布")
 
