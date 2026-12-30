@@ -53,9 +53,10 @@ archive path keeps the original JSON review, rules, and retry behavior.
 
 ## Comment review windows
 
-The Codex++ heartbeat is currently inactive. If it is configured again, use an
-hourly cadence to review completed WDC cycles and process only new queue items;
-do not create a review just because a cycle ran.
+Use an hourly Codex++ comment-review cadence consuming already completed WDC
+cycles, and process only new candidates needing semantic review. The WDC native
+hourly scheduler remains the writer; do not create a review or dispatch another
+cycle just because a cycle ran.
 
 A candidate is reviewed when a video increment is paired with a timestamped
 song-list increment, or when an exact YouTube ID match provides a structured
@@ -123,23 +124,38 @@ WDC runs `like_auto.py` every 20 minutes. It is a direct unattended wrapper:
    retry stale or unavailable candidates only when a fresh message-center scan
    sees them again.
 
-Codex does not approve individual likes. Its heartbeat checks scheduling,
-freshness, queue state, success accounting, and unrecoverable failures.
+Codex does not approve, trigger, or audit individual likes. WDC's existing
+20-minute `like_auto.py` cron remains the only unattended like writer and
+owns its own queue, action checks, retries, and reporting. Codex's like-side
+maintenance is limited to checking that the configured Bilibili cookie still
+authenticates the intended owner account. Do not inspect the message feed,
+like queue, like ledger/results, success counters, or individual notifications;
+do not run a like command or like-success audit manually. An expired or wrong
+login is a reason to report the cookie issue, not to trigger a like run.
 
-## Daily audit
+## Review and maintenance cadence
 
-At 22:00 and 04:00 Beijing time, Codex audits both sides:
+The existing WDC hourly comment cycle remains the native writer. On its
+completed rounds, Codex reviews only new comment candidates requiring semantic
+review. A validated exact archive uses the automatic lane above without AI
+review. If there are no new candidates, no comment review or notification is
+needed; do not run a second cycle merely to inspect it.
 
-- Read the actual before/after Action JSON and run `dev/incremental_audit.py`.
-- Inspect cleaning inputs/outputs, review queue, publish verification, and raw
-  or history residue.
-- Run `dev/like_success_audit.py`, inspect recent `like_auto` runs, and compare
-  queue results with `liked_rpids.json`.
-- Fix reproducible code or gate defects, add regression coverage, deploy, and
-  report material failures through the project Feishu bot.
+At the established 22:00 and 04:00 Beijing maintenance windows:
 
-Quiet operation is the default: no action and no unexplained anomaly means no
-notification.
+- For new non-archive review candidates, read the actual before/after Action
+  JSON and use `dev/incremental_audit.py` to investigate a reproducible comment
+  pipeline problem; inspect the relevant cleaning inputs/outputs, review and
+  publish receipts, and raw/history residue as needed.
+- On the like side, check only cookie/login health and expected owner identity.
+  Do not read like data, inspect the like queue or success records, or invoke
+  the like writer or like audit.
+- Fix reproducible comment code or gate defects, add regression coverage, deploy
+  via the existing process, and report material failures through the project
+  Feishu bot.
+
+Quiet operation is the default: no new comment candidates and a valid login
+means no routine notification.
 
 Exact newly arrived archive sections are tracked independently from processed.json; archive-late-state.json records missing BV bindings, protection and diagnostic reason codes. Near-tail duration mismatch is still held, not silently allowed. As of 2026-12-28, any existing own comment is preserved verbatim, regardless of content, count, or interactions. Late archives only update the local ledger, and old queued upgrades cannot publish. Every first-time comment apply (archive or ordinary) rechecks for an existing own comment immediately before writing. Missing, incomplete, or capped pagination does not prove absence; retain the approved draft for later review without posting. Explicit correction remains separately guarded.
 

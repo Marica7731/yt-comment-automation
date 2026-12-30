@@ -81,6 +81,9 @@ python -m yt_comment_automation.review_cli apply --bvid BV1xxx
 python -m yt_comment_automation.review_cli reconcile-published --bvid BV1xxx --rpid 123456789
 python -m yt_comment_automation.review_cli mark-user-owned --bvid BV1xxx --reason "用户确认忽略" --user-approval "用户原话"
 python -m yt_comment_automation.review_cli reopen-rejected --bvid BV1xxx --reason "恢复未经用户确认的拒绝"
+
+# 7. 历史维护 CLI 示例（非 Codex/Dot 的例行操作；不主动执行）
+# 点赞生产作业只由 WDC 的既有定时触发；Dot 仅维护 cookie 登录健康。
 python3 like_auto.py --max-count 10 --rounds 8
 python -m yt_comment_automation.like_review_cli reopen-rejected --rpid 123 --reason "恢复未经用户确认的拒绝"
 ```

@@ -7,7 +7,7 @@
 自动监控 B 站 6 个合集（直播/直播2/直播3/凛々咲/合集4/直播5，2026-10-25 快照为 660 个自家视频）里的 VTuber 歌枠投稿，抓取对应 YouTube 直播的评论区/简介中的时间戳歌单，清洗成规范格式后作为 B 站评论发布到视频下方，并附带源/发布双时间轴的飞书通知。附带两个附属任务：粉丝回复自动点赞、每日清洗复盘。
 
 - 仓库：`https://github.com/Marica7731/yt-comment-automation`（public，master，无密钥；private.env 被 gitignore）
-- 生产：WDC VPS `/opt/yt-comment-automation`；WDC 每小时 dispatch GitHub Action 并跑 cache-only 清洗，Codex 增量心跳当前未启用，点赞由 WDC 独立自动执行（每 20 分钟），每日 22:00/04:00 做双链路审计。
+- 生产：WDC VPS `/opt/yt-comment-automation`；WDC 每小时 dispatch GitHub Action 并跑 cache-only 清洗/原有写入链路；Codex 只消费已完成轮次中需要语义审核的新增评论候选。点赞由 WDC 独立自动执行（每 20 分钟）；每日 22:00/04:00 运维窗口仅做相关评论排查和 cookie 登录健康检查，不审计点赞数据。
 - 下游消费：`G:\codex-work\plugin` 的油猴插件 + `RULES.md` 共享确定性清洗规则。
 
 ## 2. 部署与调度全景（WDC）
@@ -16,8 +16,8 @@
 |---|---|---|---|
 | YouTube 增量 | `0 * * * *`（WDC） | `dev/wdc_incremental_cycle.sh` -> `dev/wdc_run_youtube_action.py` -> `cron_job.sh` | `logs/incremental_*.log`、`logs/run_*.log` |
 | 粉丝点赞 | `*/20 * * * *`（WDC） | `like_auto.py --max-count 10 --rounds 8` | `logs/like_auto.log` |
-| Codex 增量检查 | 当前未启用；恢复时每小时 | 审计 WDC Action 结果、全部非终态队列、日志和部署状态，并审核、发布或修复 | 当前会话 |
-| 双链路审计 | 每日北京 22:00/04:00 | `dev/incremental_audit.py` + `dev/like_success_audit.py` | 对应日志与飞书 |
+| Codex 增量检查 | 每小时消费 WDC 已完成轮次 | 仅核对新增非归档评论候选，按原审核/发布门禁处理；无新增不重复 dispatch 或写入 | 当前会话 |
+| 评论运维／登录健康 | 每日北京 22:00/04:00 | 按需诊断相关评论问题；点赞侧仅检查 cookie 登录与预期账号 | 评论相关日志与必要通知 |
 
 - 运行时数据：`/opt/yt-comment-automation/data/`；飞书凭据：仅从 WDC `/opt/yt-comment-automation/private.env` 或进程环境读取 `FEISHU_APP_ID/FEISHU_APP_SECRET/MY_FEISHU_OPEN_ID`，常规通知使用 `yt-comment-automation`；验证通过的评论成功与实际点赞成功明细额外使用 `FEISHU_SUCCESS_APP_ID/FEISHU_SUCCESS_APP_SECRET/FEISHU_SUCCESS_UNION_ID` 发送给成功终态机器人；B 站 cookie：`private.env` 的 `BILI_COOKIE_FILE` 指向 `/opt/feishupy-vps-wdc-canary/runtime/biliup_cookies.json`；生产链只走 Codex 审核，不配置任何外部模型凭据，禁止读取旧 bridge。
 - `private.env` 其他项：`COLLECTION_NAMES=直播,直播2,直播3,凛々咲,合集4,直播5`、`IGNORE_BVIDS`（7 个无歌单/非完整歌单视频，逗号分隔）、`OWNER_MID=3546597260528367`。
@@ -48,10 +48,10 @@
 
 - WDC 每小时 dispatch GitHub Action，等待原始 payload，再由 `cron_job.sh` 以 cache-only 方式清洗并写入 `data/codex_review/<bvid>.json`；状态为 `pending` 时不发布。Action payload 未同步时跳过评论清洗并记录一次失败通知，避免拿旧缓存制造整轮缓存缺失错误。
 - 评论候选、YouTube Action 目标和 `pending` 列表默认只覆盖 `CODEX_SCOPE_START_DATE`（默认 `2026-10-02`）及之后的视频；历史存量不进入每轮扫描。手工指定 `--bvid` 或 `CODEX_SCOPE_BVIDS` 可绕过日期边界。
-- 点赞由 WDC `like_auto.py` 每 20 分钟独立处理：每次运行先扫描一次，再按最多 10 条分批处理本轮队列，批次之间不重扫；action 瞬时失败从 ledger 重试，最多 8 批。状态不可读或列表过期的候选只在后续扫描再次发现时重排队，避免空队列每 20 分钟重复失败通知。Codex 只做健康和成功率审计。
+- 点赞由 WDC `like_auto.py` 每 20 分钟独立处理：每次运行先扫描一次，再按最多 10 条分批处理本轮队列，批次之间不重扫；action 瞬时失败从 ledger 重试，最多 8 批。状态不可读或列表过期的候选只在后续扫描再次发现时重排队，避免空队列每 20 分钟重复失败通知。Codex/Dot 只检查配置的 B 站 cookie 是否仍登录预期账号；禁止读取 msgfeed、点赞队列、ledger、结果、成功计数或单条通知，不手工运行点赞命令或点赞审计。
 - 审核文件是审计账本：`queue/merge` 不覆盖 `approved/applied/rejected`；执行前重新读取服务器真实点赞状态，状态不可确认宁可跳过。
 - 云端不配置任何外部模型凭据；生产链不存在外部模型调用。
-- 评论审核入口：`review_cli list/show/approve/apply`；点赞入口仅限 `like_auto.py` 与既有 `like_fans.py --apply` 动作路径。
+- 评论审核入口：`review_cli list/show/approve/apply`；点赞的现有动作路径属于 WDC 内部自动化，不是 Codex/Dot 的手工执行入口。
 - 评论验收必须对照原始 `source_text`、生成草稿、最终发布文案和 B 站真实回读。禁止只看退出码、CLI 返回或代码是否执行成功。
 - B 站没有可等待的“审核中”状态；已有 rpid 但顶层回读不到按驳回/未发布处理。发现敏感词、谐音关键词或角色名时，修正文案并用 `review_cli reapprove-rejected` 一次性重发。
 - 纠正重发产生可见重复时，只能通过 `review_cli cleanup-retry-without-artist` 删除带敏感词的旧评论并保留修正版，仍受评论删除强门禁约束。
@@ -98,7 +98,7 @@
 - msgfeed「回复我的」游标翻页：响应 `cursor{id,time}`，下一页参数 `id` + `reply_time`（实测所得，勿猜其他参数名）；**必须完整扫描到末页或 10 页安全上限**，不能因第一页全是已赞/重复就停止，否则会漏掉后续页的新回复。
 - msgfeed 点赞不限视频（回复我们的=别人回复我们）；**评论区补扫只限经确认属于本账号的视频**。优先使用 `processed.json` 与 `collections_snapshot.json` 中的 BVID；消息列表出现未登记视频时，通过现有带 cookie 的 view 请求核对 `owner.mid == OWNER_MID` 后才纳入补扫。归属查询失败或属于其他账号时跳过补扫，避免扫到外部视频。
 - `collections_snapshot.json` 当前实际格式是顶层 list，不是 `{"videos": [...]}`；加载器同时兼容两种结构。消息列表中未登记的 BVID 还会通过 view.owner.mid 核实归属后决定是否补扫。
-- 每个点赞批次必须亲自读取原始 msgfeed 与评论区 JSON，逐项对比原始条目、队列、`liked_rpids.json` 和真实 `action/result`；禁止只信 `like_fans.py` 的候选数或通知汇总。
+- 本节描述 WDC 点赞程序的内部行为；它自身读取必要的原始 msgfeed、实时状态和账本并完成动作门禁。Codex/Dot 不读取这些批次输入或输出、不走点赞审计，仅负责 cookie 登录健康与预期账号检查。
 - 每个点赞 action 前都读取 B 站当前状态：已赞则落账跳过，未赞才执行 toggle；读不到状态就失败退出，不盲发。实时确认未赞会刷新候选的 `fetched_at`，旧候选可安全继续处理。
 - 真实点赞 action 之间保持 8 秒间隔，跨批次也适用；点赞成功即写 `liked_rpids.json`。批次复用本轮扫描结果，action 瞬时失败从 ledger 重试，不重复跑完整 msgfeed/评论区扫描；状态不可读或列表过期的失败项只有被新扫描再次发现时才恢复。
 - 批次上限由 `--max-count` 控制；超出上限的已批准候选保留在队列，后续批次继续处理。无法实时复核的候选保持失败状态并可见，不报告为无事可做。
@@ -122,7 +122,7 @@
 
 ## 6. 验证纪律（血泪沉淀，违反必出事故）
 
-1. **部署脚本后必须实跑验证**；重大改动用**原样直接触发命令连跑两轮**看稳态（只跑一轮手工测试不算数——重抓间隔账本 bug 就是第二轮才暴露的）。
+1. **评论脚本部署后必须验证**；重大评论管线改动验证两轮稳态，但日常检查仍消费 WDC 原有小时作业。此原则不授权手工触发点赞或审计点赞结果；点赞代码测试使用离线 mock/回归，生产动作仍由 WDC 原有定时独立负责。
 2. 代码改动先 `python -m py_compile` + `pyflakes` + `pytest tests/`，以本次实际收集与通过数量记录；重构后必跑 pyflakes（多P改造曾遗留 NameError 崩 28 小时）。
 3. Python 写文件用 Write 工具，禁止 heredoc 嵌码（Git Bash 引号会毁 f-string）；复杂逻辑写脚本文件跑，不塞 `python -c`。
 4. **禁止编造 API 的 host/路径/参数**：参数不确定就自己抓包看真实请求（浏览器 HAR/服务端实测），抓不到就明说没依据。HTTP 200 ≠ 参数正确（编造参数被静默忽略返回首页同款数据），必须比对返回内容。
@@ -134,7 +134,7 @@
 - `dev/_wdc_run_fix_likes.py <本地脚本>`：通用 WDC 执行器（上传 /tmp/_wdc_task.py 执行回显）。
 - `dev/_mock_test_like_fans.py`、`dev/_mock_paginated_likes.py`：like_fans 决策逻辑 mock 测试（stub urlopen，11+7 项断言）。
 - 旧模型基准工具已移除；规则变更只能通过代码审查、测试和 Codex 审核完成。
-- `dev/_like_audit.py`：一次性评论区对账（**仅限人工对账，禁止挂 cron**——范围大于 msgfeed）。
+- `dev/_like_audit.py`：历史人工对账工具（范围大于 msgfeed）；不是 Codex/Dot 运维入口，禁止挂 cron 或例行调用。
 - 其余 `_wdc_*.py` 为历次事故的排查探针，可读可删。
 
 ## 8. 已知限制与未做事项
