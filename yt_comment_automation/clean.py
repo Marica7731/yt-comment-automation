@@ -6,14 +6,19 @@
 """
 from __future__ import annotations
 
+import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 
 from .rules import apply_song_cleanup as apply_unified_rules  # noqa: F401
 from .rules import has_protected_title as rules_has_protected_title  # noqa: F401
 from .rules import (
     is_declared_talk_icon_prefix,
+    is_explicit_announcement_section_heading,
+    is_explicit_song_section_heading,
+    has_marked_song_heading_prefix,
+    has_marked_song_heading_suffix,
     is_explicit_song_talk_icon_legend,
     is_numbered_yawn_marker,
     normalize_verified_song_title,
@@ -811,28 +816,78 @@ def extract_song_artist_core(text: str) -> Optional[dict]:
 # ---------- 非歌曲判定 ----------
 
 
-# R21 boundary: a classified talk row/legend is not a song, nor may a
+# R21/R23 boundary: classified non-song material must not let a
 # neighboring multiline timeline inherit its timestamp/title across it.
 _CLASSIFIED_TALK_BOUNDARY = "\x00r21-classified-talk"
 
 
+def _exclude_explicit_announcement_sections(source_lines: list[str]) -> list[str]:
+    """R23: exclude an explicit announcement section, local to one source.
+
+    Do this before timestamp splitting and all title/time continuation logic.
+    Keep a hard boundary even if a later explicit song section resumes.
+    """
+    lines: list[str] = []
+    in_announcement = False
+    for line in source_lines:
+        if is_explicit_announcement_section_heading(line):
+            lines.append(_CLASSIFIED_TALK_BOUNDARY)
+            in_announcement = True
+        elif in_announcement:
+            if is_explicit_song_section_heading(line):
+                lines.append(_CLASSIFIED_TALK_BOUNDARY)
+                in_announcement = False
+                continue
+            # Mixed layout: a proven complete heading followed directly by a
+            # timestamp is a real resumption; remove only that exact prefix.
+            # If earlier text is intermingled, keep the entire ambiguous row
+            # for semantic review and stop excluding the following rows.
+            for pos in find_timestamp_start_positions_in_line(line):
+                prefix = line[:pos].strip()
+                if is_explicit_song_section_heading(prefix):
+                    lines.extend((_CLASSIFIED_TALK_BOUNDARY, line[pos:]))
+                    in_announcement = False
+                    break
+                if has_marked_song_heading_suffix(prefix):
+                    lines.extend((_CLASSIFIED_TALK_BOUNDARY, line))
+                    in_announcement = False
+                    break
+            if in_announcement and has_marked_song_heading_prefix(line):
+                # A marked heading plus non-timestamp continuation could be
+                # the next title followed by its time on a later physical row.
+                # Do not silently extend deletion across that uncertain layout.
+                lines.extend((_CLASSIFIED_TALK_BOUNDARY, line))
+                in_announcement = False
+        else:
+            lines.append(line)
+    return lines
+
+
 def _split_source_timeline_preserving_talk_boundaries(normalized: str) -> list[str]:
-    source_lines = normalized.split("\n")
-    if not any(is_explicit_song_talk_icon_legend(line) for line in source_lines):
+    raw_source_lines = normalized.split("\n")
+    # R21 applies to the entire original same-source legend even if the
+    # declaration itself is inside an R23 non-song section.
+    has_legend = any(is_explicit_song_talk_icon_legend(line) for line in raw_source_lines)
+    source_lines = _exclude_explicit_announcement_sections(raw_source_lines)
+    if not has_legend and _CLASSIFIED_TALK_BOUNDARY not in source_lines:
         return split_collapsed_timeline_lines(normalized)
 
     lines: list[str] = []
     for line in source_lines:
-        if is_explicit_song_talk_icon_legend(line):
+        if line == _CLASSIFIED_TALK_BOUNDARY:
+            lines.append(line)
+            continue
+        if has_legend and is_explicit_song_talk_icon_legend(line):
             lines.append(_CLASSIFIED_TALK_BOUNDARY)
             continue
-        positions = find_timestamp_start_positions_in_line(line)
-        # Only an unambiguous single timestamp row with the icon field before
-        # the timestamp is deterministic. Keep collapsed/ambiguous layouts for
-        # ordinary semantic review; never drop a following song accidentally.
-        if len(positions) == 1 and is_declared_talk_icon_prefix(line[:positions[0]]):
-            lines.append(_CLASSIFIED_TALK_BOUNDARY)
-            continue
+        if has_legend:
+            positions = find_timestamp_start_positions_in_line(line)
+            # Only an unambiguous single timestamp row with the icon field before
+            # the timestamp is deterministic. Keep collapsed/ambiguous layouts for
+            # ordinary semantic review; never drop a following song accidentally.
+            if len(positions) == 1 and is_declared_talk_icon_prefix(line[:positions[0]]):
+                lines.append(_CLASSIFIED_TALK_BOUNDARY)
+                continue
         lines.extend(split_collapsed_timeline_line(line))
     return lines
 
@@ -1176,10 +1231,14 @@ def _find_song_line_after_setlist_time_block(raw_lines: list[str], start_index: 
     return None
 
 
+class _AmbiguousInlineRangeBoundary(ValueError):
+    """Malformed clock directly attached to an inseparable possible title."""
+
+
 def _extract_song_item_from_inline_setlist_range_line(text: str) -> Optional[ParsedSong]:
     t = strip_weird_leading_chars(text or "")
     m = re.match(
-        r"^第?\s*\d{1,3}\s*(?:曲目|曲)\s*[：:\s\u3000]*(\d{1,2}:\d{2}(?::\d{2})?)\s*[~～〜\-－—–−]\s*(?:\d{1,2}:\d{2}(?::\d{2})?)?\s*(.+)$",
+        r"^第?\s*\d{1,3}\s*(?:曲目|曲)\s*[：:\s\u3000]*(\d{1,2}:\d{2}(?::\d{2})?)\s*[~～〜\-－—–−]\s*(.+)$",
         t,
     )
     if not m:
@@ -1189,6 +1248,27 @@ def _extract_song_item_from_inline_setlist_range_line(text: str) -> Optional[Par
     if seconds is None:
         return None
     body = m.group(2).strip()
+    # Consume the entire leading colon/digit token before validating it. An
+    # invalid 0:16:360 must not produce the valid-looking prefix 0:16:36 or
+    # contaminate the title with its last digit. A digit-starting title after
+    # whitespace is not part of this token.
+    end_seconds = None
+    end_token = re.match(r"^[0-9]+(?::[0-9]*)+(?:[.,][0-9]+)*", body)
+    if end_token:
+        token = end_token.group(0)
+        remainder = body[end_token.end():]
+        candidate = None
+        if re.fullmatch(r"[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?", token):
+            candidate = timestamp_to_seconds(token)
+        if candidate is None and remainder and not remainder[0].isspace():
+            # An invalid clock glued to a title can be a malformed clock or a
+            # valid end followed by a digit-starting title; neither split is
+            # reliable. Mark this row handled so other parsers cannot reparse
+            # it or borrow a subsequent song's clock.
+            raise _AmbiguousInlineRangeBoundary(f"{label} / {token}")
+        body = remainder.strip()
+        if candidate is not None and candidate > seconds:
+            end_seconds = candidate
     body = re.sub(r"\s+\d{1,2}:\d{2}(?::\d{2})?\s*[~～〜\-－—–−]\s*(?:\d{1,2}:\d{2}(?::\d{2})?)?\s*$", "", body).strip()
     body = strip_trailing_visual_decorations(strip_loose_edge_title_quotes(body))
     if not body or is_obviously_non_song_text(body):
@@ -1196,7 +1276,8 @@ def _extract_song_item_from_inline_setlist_range_line(text: str) -> Optional[Par
     parsed = extract_song_artist_core(body)
     if not parsed or is_bad_field(parsed["song"]) or is_bad_field(parsed["artist"]):
         return None
-    return ParsedSong(song=parsed["song"], artist=parsed["artist"], timestamp_label=label, timestamp_seconds=seconds)
+    return ParsedSong(song=parsed["song"], artist=parsed["artist"], timestamp_label=label,
+                      timestamp_seconds=seconds, timestamp_end_seconds=end_seconds)
 
 
 def _extract_song_artist_from_setlist_title_line(text: str) -> Optional[dict]:
@@ -1386,6 +1467,7 @@ def extract_plain_songs_from_source_timeline(text: str) -> list[ParsedSong]:
     ignore_numbered_yawns = numbered_yawn_count >= 3
     range_items: list[ParsedSong] = []  # 区间行直接产 ParsedSong（带结束时间）
     merged_lines: list[str] = []
+    inline_ends: dict[int, int] = {}  # keep the validated end through the existing second-pass parser
     i = 0
     while i < len(raw_lines):
         line = raw_lines[i]
@@ -1397,8 +1479,18 @@ def extract_plain_songs_from_source_timeline(text: str) -> list[ParsedSong]:
             i += 1
             continue
 
-        inline_range = _extract_song_item_from_inline_setlist_range_line(line)
+        try:
+            inline_range = _extract_song_item_from_inline_setlist_range_line(line)
+        except _AmbiguousInlineRangeBoundary as err:
+            logging.getLogger(__name__).warning(
+                "Ambiguous numbered inline range (%s); no draft row, "
+                "original evidence retained in review source", err
+            )
+            i += 1
+            continue
         if inline_range:
+            if inline_range.timestamp_end_seconds is not None:
+                inline_ends[len(merged_lines)] = inline_range.timestamp_end_seconds
             merged_lines.append(f"{inline_range.timestamp_label} {inline_range.song} / {inline_range.artist}")
             i += 1
             continue
@@ -1483,9 +1575,11 @@ def extract_plain_songs_from_source_timeline(text: str) -> list[ParsedSong]:
         i += 1
 
     items: list[ParsedSong] = []
-    for line in merged_lines:
+    for index, line in enumerate(merged_lines):
         parsed = parse_song_line_after_timestamp(line)
         if parsed:
+            if index in inline_ends:
+                parsed.timestamp_end_seconds = inline_ends[index]
             items.append(parsed)
     items.extend(range_items)
     return _normalize_artist_display(items)
@@ -1542,6 +1636,17 @@ def _drop_truncated_same_timestamp_variants(items: list[ParsedSong]) -> list[Par
 
 def dedupe_song_items_by_timestamp_and_identity(items: list[ParsedSong]) -> list[ParsedSong]:
     items = _drop_truncated_same_timestamp_variants(items)
+    # Existing loose deduplication is unchanged. End evidence may be combined
+    # only for an exact timestamp/title/artist identity, not a loose alias.
+    exact_counts: dict[tuple[int, str, str], int] = {}
+    exact_ends: dict[tuple[int, str, str], set[int]] = {}
+    for item in items:
+        if item.timestamp_seconds is None:
+            continue
+        identity = (item.timestamp_seconds, item.song, item.artist)
+        exact_counts[identity] = exact_counts.get(identity, 0) + 1
+        if item.timestamp_end_seconds is not None and item.timestamp_end_seconds > item.timestamp_seconds:
+            exact_ends.setdefault(identity, set()).add(item.timestamp_end_seconds)
     seen: set[str] = set()
     result: list[ParsedSong] = []
     for item in items:
@@ -1561,6 +1666,19 @@ def dedupe_song_items_by_timestamp_and_identity(items: list[ParsedSong]) -> list
         if key in seen:
             continue
         seen.add(key)
+        identity = (item.timestamp_seconds, item.song, item.artist)
+        if exact_counts[identity] > 1:
+            ends = exact_ends.get(identity, set())
+            end = next(iter(ends)) if len(ends) == 1 else None
+            label = item.timestamp_label
+            if len(ends) > 1:
+                logging.getLogger(__name__).warning(
+                    "Conflicting duplicate range ends at %d: %s; draft start-only, "
+                    "original evidence retained in review source",
+                    item.timestamp_seconds, sorted(ends),
+                )
+                label = extract_first_timestamp_info(label)["label"] or label
+            item = replace(item, timestamp_label=label, timestamp_end_seconds=end)
         result.append(item)
     return result
 

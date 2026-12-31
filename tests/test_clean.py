@@ -901,3 +901,223 @@ def test_r21_ambiguous_collapsed_line_not_wholesale_dropped():
     # Classification of a collapsed layout is intentionally left to semantic
     # review; it must never discard the later song along with the talk row.
     assert any(i.song == "Actual Song" for i in clean.extract_plain_songs_from_source_timeline(source))
+
+def test_r23_conta_real_setlist_announcement_section_does_not_extend_13_songs():
+    # 2026-12-31 WDC raw comment Wfmb6WPhA-8 / BV1Xd2uzUEeP.
+    # Original timestamps, titles, artists and independent section; irrelevant
+    # promotional links, channel text, usernames and raw footer omitted.
+    source = """セットリスト／Set List
+0:27:48 #01. 青いベンチ〈Aoi Benchi〉/ サスケ
+0:40:06 #02. プラネテス〈Planetes〉/ ヨルシカ
+0:45:06 #03. カタオモイ〈Kataomoi〉/ Aimer
+0:54:32 #04. たばこ〈Tabaco〉/ コレサワ
+1:02:37 #05. マトリョシカ〈Matryoshka〉/ ハチ
+1:16:01 #06. アイロニ〈irony〉/ すこっぷ
+1:24:21 #07. 踊れオーケストラ〈Odore Orchestra〉/ YASUHIRO（康寛）
+2:01:03 #08. Rainbow / ROUNDTABLE
+2:20:46 #09. キセキ〈Kiseki〉/ GReeeeN
+2:37:33 #10. No Logic / ジミーサムP
+3:07:42 #11. tomorrow never knows / Mr.Children
+3:18:30 #12. Sign / Mr.Children
+3:35:10 #13. 丸の内サディスティック〈Marunouchi Sadistic〉/ 椎名林檎
+
+〜告知・お知らせ〜
+3:44:33 3.5周年&Xmasグッズ販売について
+　　　　12/26〜1/25までboothにて販売中
+　　　　年末グッズもあるかも？
+4:02:30 2026年締めの挨拶
+4:03:03 次回配信は12/31 21: 00〜24時間配信
+4:03:52 :_otsu::_meshi::_otsumeshi:"""
+    items = clean.build_comment_songlist([source])
+    assert [(i.timestamp_label, i.song, i.artist) for i in items] == [
+        ("0:27:48", "青いベンチ", "サスケ"),
+        ("0:40:06", "プラネテス", "ヨルシカ"),
+        ("0:45:06", "カタオモイ", "Aimer"),
+        ("0:54:32", "たばこ", "コレサワ"),
+        ("1:02:37", "マトリョシカ", "ハチ"),
+        ("1:16:01", "アイロニ", "すこっぷ"),
+        ("1:24:21", "踊れオーケストラ", "YASUHIRO（康寛）"),
+        ("2:01:03", "Rainbow", "ROUNDTABLE"),
+        ("2:20:46", "キセキ", "GReeeeN"),
+        ("2:37:33", "No Logic", "ジミーサムP"),
+        ("3:07:42", "tomorrow never knows", "Mr.Children"),
+        ("3:18:30", "Sign", "Mr.Children"),
+        ("3:35:10", "丸の内サディスティック", "椎名林檎"),
+    ]
+    assert len(clean.format_song_items(items, include_timestamps=True).splitlines()) == 13
+
+
+def test_r23_resume_explicit_song_section_without_borrowing_announcement_clock():
+    source = """0:10 Before / Artist
+0:20
+〜告知・お知らせ〜
+0:30 Product / Seller
+0:40 12:00 予定
+0:50
+【歌唱再開】
+Later / Artist
+1:00
+1:20 夏オリ曲
+1:40-2:00 Actual Song / Artist"""
+    items = clean.extract_plain_songs_from_source_timeline(source)
+    assert [(i.timestamp_seconds, i.song, i.timestamp_end_seconds) for i in items] == [
+        (10, "Before", None),
+        (60, "Later", None),
+        (80, "夏オリ曲", None),
+        (100, "Actual Song", 120),
+    ]
+
+
+def test_r23_announcement_boundaries_block_cross_line_lookahead():
+    source = """Not A Song Here / Artist
+〜告知・お知らせ〜
+0:25 Product
+〜Set List〜
+0:40
+Actual / Artist
+1:00-
+〜告知・お知らせ〜
+1:20 Product
+～曲リスト～
+1:40-2:00 End / Artist"""
+    items = clean.extract_plain_songs_from_source_timeline(source)
+    assert [(i.timestamp_seconds, i.song, i.timestamp_end_seconds) for i in items] == [
+        (40, "Actual", None),
+        (100, "End", 120),
+    ]
+
+
+def test_r23_bare_or_timestamped_title_is_not_segment_header():
+    source = """告知
+0:10 Before / Artist
+お知らせ
+0:20 僕からのお知らせ / Artist
+0:30 〜告知・お知らせ〜 / Artist
+0:40 441 / Artist
+0:50 夏オリ曲
+1:00 オリ曲"""
+    # Preserve every following real entry. R23 must not impose a new
+    # title-keyword filter on the earlier R17/R22 parser.
+    items = clean.extract_plain_songs_from_source_timeline(source)
+    assert [i.timestamp_seconds for i in items] == [10, 20, 30, 40, 50, 60]
+    assert items[1].song == "僕からのお知らせ"
+    assert items[2].song == "〜告知・お知らせ〜"
+
+
+def test_r23_state_is_source_local_and_r21_legend_still_applies_after_resume():
+    first = """0:10 First / Artist
+〜告知・お知らせ〜
+0:20 Product"""
+    second = """0:30 Second / Artist
+0:40 Request"""
+    assert [i.song for i in clean.build_comment_songlist([first], second)] == [
+        "First", "Second", "Request",
+    ]
+    source = """🎶/歌 💬/トーク
+🐰🎶 0:10 First
+〜告知・お知らせ〜
+0:20 Product
+:_サイリウム1:セットリスト／Set List:_サイリウム3:
+🐰💬 0:30 Talk topic
+🐰🎶 0:40 Last"""
+    assert [(i.timestamp_seconds, i.song) for i in clean.extract_plain_songs_from_source_timeline(source)] == [
+        (10, "First"), (40, "Last"),
+    ]
+
+def _assert_r23_resumes_legacy_heading(heading):
+    source = (
+        "0:10 Before / Artist\n"
+        "〜告知・お知らせ〜\n"
+        "0:20 Product / Seller\n"
+        f"{heading}\n"
+        "0:30 Actual Song / Artist\n"
+        "0:50 夏オリ曲"
+    )
+    assert [(i.timestamp_seconds, i.song, i.artist) for i in clean.build_comment_songlist([source])] == [
+        (10, "Before", "Artist"),
+        (30, "Actual Song", "Artist"),
+        (50, "夏オリ曲", ""),
+    ]
+
+
+def test_r23_resumes_existing_cjk_bracket_setlist():
+    _assert_r23_resumes_legacy_heading("《Setlist》")
+
+
+def test_r23_resumes_existing_channel_emoji_setlist():
+    _assert_r23_resumes_legacy_heading("🐤💛💌💕セットリスト🐧🩵💌💕")
+
+
+def test_r23_resumes_existing_r17_explicit_song_only_heading():
+    _assert_r23_resumes_legacy_heading("～ Set List ～ (曲名のみになります)")
+
+
+def test_r23_resumes_existing_colon_heading():
+    _assert_r23_resumes_legacy_heading("セットリスト：")
+
+
+def test_r23_resumes_other_existing_decoration_and_setori_headings():
+    for heading in ("‐‐✦✧ SETLIST ✧✦", "セトリ", "セトリ＆タイムスタンプ"):
+        _assert_r23_resumes_legacy_heading(heading)
+
+
+def test_r23_same_source_legend_inside_announcement_still_filters_later_talk():
+    source = """0:10 Before / Artist
+〜告知・お知らせ〜
+🎶/歌 💬/トーク
+0:20 Product
+【歌唱再開】
+🐰💬 0:30 Talk topic
+🐰🎶 0:40 Last"""
+    assert [(i.timestamp_seconds, i.song) for i in clean.extract_plain_songs_from_source_timeline(source)] == [
+        (10, "Before"), (40, "Last"),
+    ]
+
+
+def test_r23_mixed_exact_heading_then_timestamp_resumes_without_losing_song():
+    source = """0:10 Before / Artist
+〜告知・お知らせ〜
+0:20 Product
+《Setlist》 0:30 Actual Song / Artist
+0:50 夏オリ曲"""
+    assert [(i.timestamp_seconds, i.song) for i in clean.extract_plain_songs_from_source_timeline(source)] == [
+        (10, "Before"), (30, "Actual Song"), (50, "夏オリ曲"),
+    ]
+
+
+def test_r23_ambiguous_mixed_inline_heading_does_not_discard_later_song():
+    source = """0:10 Before / Artist
+〜告知・お知らせ〜
+0:20 Product
+0:30 Ambiguous 【歌唱再開】 0:40 Actual Song / Artist
+0:50 夏オリ曲"""
+    items = clean.extract_plain_songs_from_source_timeline(source)
+    assert not any(i.timestamp_seconds == 20 for i in items)
+    assert any(i.timestamp_seconds == 40 and i.song == "Actual Song" for i in items)
+    assert any(i.timestamp_seconds == 50 and i.song == "夏オリ曲" for i in items)
+
+
+def test_r23_uncertain_marked_heading_with_title_continuation_ends_exclusion():
+    source = """0:10 Before / Artist
+〜告知・お知らせ〜
+0:20 Product
+《Setlist》 Actual Song / Artist
+0:40
+0:50 夏オリ曲"""
+    # The uncertain row stays available for semantic review; at minimum the
+    # next unambiguous song must not disappear inside announcement state.
+    assert any(i.timestamp_seconds == 50 and i.song == "夏オリ曲" for i in
+               clean.extract_plain_songs_from_source_timeline(source))
+
+
+def test_r23_heading_substring_in_product_does_not_end_announcement():
+    source = """0:10 Before / Artist
+〜告知・お知らせ〜
+0:20 Set List商品 / Seller
+0:30 🐤セットリスト物語🐧 / Seller
+0:40 Product
+【歌唱再開】
+0:50 Actual Song / Artist"""
+    assert [(i.timestamp_seconds, i.song) for i in clean.extract_plain_songs_from_source_timeline(source)] == [
+        (10, "Before"), (50, "Actual Song"),
+    ]

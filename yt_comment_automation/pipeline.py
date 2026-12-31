@@ -204,6 +204,8 @@ def split_items_by_pages(items: list, durations: list[int]) -> list[list]:
     时间计算方法：P_k 覆盖 YouTube 时间 [前 k-1 个P时长之和, 前 k 个P时长之和)。
     P_k 内显示时间 = 原时间戳 - 前面所有P的时长之和。
     例：P1=35995s 时，YouTube 4:20:00 → P1 原样；10:14:06 → P2 的 0:14:11。
+    同一P的有效结束时间也重算，结束恰在P边界时保留；跨P仅显示起点，
+    原始全局区间仍在审核来源 source_text/source_lines，另外记录日志，不编造分段结束点。
     超出总时长的条目归入最后一个P（时间戳可能仍超长，调用方可再校验）。
     """
     from .clean import ParsedSong
@@ -228,7 +230,16 @@ def split_items_by_pages(items: list, durations: list[int]) -> list[list]:
         else:
             idx = len(durations) - 1
         offset = bounds[idx]
-        pages[idx].append(ParsedSong(it.song, it.artist, "", ts - offset))
+        end = it.timestamp_end_seconds
+        local_end = None
+        if end is not None and end > ts:
+            if end <= bounds[idx + 1]:
+                local_end = end - offset
+            else:
+                logger.warning("P%d global range %d-%d exceeds page end %d; "
+                               "draft start-only, original range retained in review source",
+                               idx + 1, ts, end, bounds[idx + 1])
+        pages[idx].append(ParsedSong(it.song, it.artist, "", ts - offset, local_end))
     return pages
 
 

@@ -1,4 +1,4 @@
-"""确定性统一规则实现（对应根目录 RULES.md R01-R21）。
+"""确定性统一规则实现（对应根目录 RULES.md R01-R23）。
 
 规则来源：RULES.md 与 tests/test_rules.py 的人工审核记录。
 本模块把这些规则以确定性函数落地，供 clean.py 与插件移植。
@@ -132,6 +132,66 @@ def strip_release_date_parens(text: str) -> str:
 def is_numbered_yawn_marker(text: str) -> bool:
     normalized = normalize_fullwidth((text or "").strip())
     return bool(re.fullmatch(r"^あくび[0-9]{1,3}$", normalized))
+
+
+# R23: a standalone, explicitly decorated compound announcement heading.
+# A bare word (告知/お知らせ), an inline timestamp/title, or an artist
+# separator is not enough to classify all following physical source rows.
+_R23_ANNOUNCEMENT_LABEL = r"(?:告知\s*[・･]\s*お知らせ|お知らせ\s*[・･]\s*告知)"
+_R23_ANNOUNCEMENT_HEADING_RE = re.compile(
+    rf"(?:[~～〜]+\s*{_R23_ANNOUNCEMENT_LABEL}\s*[~～〜]+"
+    rf"|【\s*{_R23_ANNOUNCEMENT_LABEL}\s*】)"
+)
+_R23_SONG_HEADING_LABEL = (
+    r"(?:set\s*list|セットリスト(?:\s*[/／]\s*set\s*list)?|"
+    r"セトリ(?:\s*[&＆]\s*タイムスタンプ)?|曲目一覧|曲リスト|歌唱再開|歌枠再開)"
+)
+# Match the complete heading in known decoration layouts, not global emoji
+# stripping. The decoration fields cannot contain title or artist words.
+_R23_HEADING_ICON = r"[\U0001F000-\U0001FAFF\u2600-\u27BF]"
+_R23_HEADING_ICONS = rf"(?:{_R23_HEADING_ICON}[\ufe0e\ufe0f\u200d]*\s*)+"
+_R23_HEADING_DASHES = r"[-‐‑‒–—―－]*"
+_R23_R17_HEADING_SUFFIX = r"(?:\s*(?:\(曲名のみになります\)|（曲名のみになります）))?"
+_R23_MARKED_SONG_HEADING = (
+    rf"(?:{_R23_SONG_HEADING_LABEL}\s*[：:]|"
+    rf"[~～〜]+\s*{_R23_SONG_HEADING_LABEL}\s*[~～〜]+{_R23_R17_HEADING_SUFFIX}|"
+    rf"【\s*{_R23_SONG_HEADING_LABEL}\s*】|"
+    rf"《\s*{_R23_SONG_HEADING_LABEL}\s*》|"
+    rf":_[^:\s]+:\s*{_R23_SONG_HEADING_LABEL}\s*:_\w+:|"
+    rf"{_R23_HEADING_DASHES}{_R23_HEADING_ICONS}\s*"
+    rf"{_R23_SONG_HEADING_LABEL}\s*{_R23_HEADING_ICONS}{_R23_HEADING_DASHES})"
+)
+_R23_SONG_HEADING_RE = re.compile(
+    rf"(?:{_R23_SONG_HEADING_LABEL}|{_R23_MARKED_SONG_HEADING})", re.IGNORECASE
+)
+# Adjacent to but not part of an earlier title. Only marked, whole headings
+# may be noticed at the end of a mixed-layout prefix; bare words are unsafe.
+_R23_MARKED_SONG_HEADING_SUFFIX_RE = re.compile(
+    rf"(?:^|\s){_R23_MARKED_SONG_HEADING}$", re.IGNORECASE
+)
+_R23_MARKED_SONG_HEADING_PREFIX_RE = re.compile(
+    rf"^{_R23_MARKED_SONG_HEADING}(?=\s)", re.IGNORECASE
+)
+
+
+def is_explicit_announcement_section_heading(line: str) -> bool:
+    """R23: heading only, never title substring or a timestamped song row."""
+    return bool(_R23_ANNOUNCEMENT_HEADING_RE.fullmatch((line or "").strip()))
+
+
+def is_explicit_song_section_heading(line: str) -> bool:
+    """R23: an explicit complete new song heading can end announcement state."""
+    return bool(_R23_SONG_HEADING_RE.fullmatch((line or "").strip()))
+
+
+def has_marked_song_heading_suffix(prefix: str) -> bool:
+    """An explicitly marked complete heading may end a mixed-layout prefix."""
+    return bool(_R23_MARKED_SONG_HEADING_SUFFIX_RE.search((prefix or "").strip()))
+
+
+def has_marked_song_heading_prefix(line: str) -> bool:
+    """Potential resumption plus continuation: preserve for semantic review."""
+    return bool(_R23_MARKED_SONG_HEADING_PREFIX_RE.match((line or "").strip()))
 
 
 # R21: explicit, source-local icon legend. Never interpret an arbitrary

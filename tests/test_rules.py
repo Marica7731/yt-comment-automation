@@ -1,4 +1,4 @@
-"""rules.py 统一规则单元测试（对应 RULES.md R01-R21）。"""
+"""rules.py 统一规则单元测试（对应 RULES.md R01-R23）。"""
 import sys
 from pathlib import Path
 
@@ -152,3 +152,36 @@ def test_r21_only_explicit_source_local_song_talk_legend():
     assert not rules.is_declared_talk_icon_prefix("🐰🎶💬 ")
     assert not rules.is_declared_talk_icon_prefix("歌詞💬 ")
     assert not rules.is_declared_talk_icon_prefix("💬🐰 ")
+
+def test_r23_only_standalone_decorated_compound_announcement_heading():
+    for heading in ("〜告知・お知らせ〜", "【お知らせ・告知】", " ～ 告知 ・ お知らせ ～ "):
+        assert rules.is_explicit_announcement_section_heading(heading)
+    for ambiguous in (
+        "告知", "お知らせ", "告知・お知らせ", "〜告知〜", "【お知らせ】",
+        "0:12 〜告知・お知らせ〜", "〜告知・お知らせ〜 / Artist",
+        "僕からのお知らせ / Artist", "告知・お知らせ / Artist",
+        "〜告知・お知らせ〜 0:12 Product",
+    ):
+        assert not rules.is_explicit_announcement_section_heading(ambiguous)
+    for heading in (
+        "～Set List～", "セットリスト／Set List", "【歌唱再開】",
+        ":_サイリウム1:セットリスト／Set List:_サイリウム3:",
+        "《Setlist》", "🐤💛💌💕セットリスト🐧🩵💌💕",
+        "～ Set List ～ (曲名のみになります)", "セットリスト：",
+        "‐‐✦✧ SETLIST ✧✦", "セトリ", "セトリ＆タイムスタンプ",
+    ):
+        assert rules.is_explicit_song_section_heading(heading)
+    for not_heading in (
+        "0:12 Set List / Artist", "Set List / Artist", "歌詞", "お知らせ", "歌",
+        "僕のセットリスト", "🐤セットリスト物語🐧",
+        "🐤セットリスト", "《Setlist》 / Artist", "～Set List～ (別名)",
+        "Setlist：歌名 / Artist",
+    ):
+        assert not rules.is_explicit_song_section_heading(not_heading)
+
+def test_r23_mixed_heading_helpers_are_marked_complete_and_not_title_substrings():
+    assert rules.has_marked_song_heading_suffix("0:20 Product 【歌唱再開】")
+    assert rules.has_marked_song_heading_prefix("《Setlist》 Actual Song / Artist")
+    for text in ("0:20 MySetlist", "0:20 My Set List", "僕のセットリスト", "歌名 Set List"):
+        assert not rules.has_marked_song_heading_suffix(text)
+    assert not rules.has_marked_song_heading_prefix("《Setlist》Story / Artist")
