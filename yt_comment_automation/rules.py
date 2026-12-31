@@ -55,6 +55,9 @@ NOISE_LINE_RE = re.compile(r"^(?:締め|[0-9０-９]+[,，][0-9０-９]+曲リ�
 # --- R09 保护正式标题符号（命中则整个字段跳过清洗）---
 PROTECTED_TITLE_PATTERNS = [
     re.compile(r"DISH//"),
+    # Official release spellings; do not treat these exact symbols as annotation.
+    re.compile(r"サムライハート\s*[(（]Some Like It Hot!![)）]"),
+    re.compile(r"「僕は\.\.\.」"),
     re.compile(r"Don't say \"lazy\""),
     re.compile(r"God knows\.\.\."),
     re.compile(r"ハロ／ハワユ"),
@@ -66,6 +69,9 @@ PROTECTED_TITLE_PATTERNS = [
 
 # --- R13 标题前数字序号（后跟空格或非数字）---
 TRACK_NUMBER_PREFIX_RE = re.compile(r"^\s*[0-9０-９]{1,3}\s*[.．:：](?:\s+|(?=[^0-9０-９\s]))")
+# R13: the title starts with a fractional number, not a second ordinal.
+# Restrict the no-space exception to the verified numeric-title surface.
+NUMERIC_TITLE_ORDINAL_RE = re.compile(r"^\d{1,3}\s*[.．]\s*(?=1[/／]3の純情な感情(?:\s|[／/|｜￤∣丨┊]|$))")
 
 # --- R14 末尾注音假名括号（括号内全为假名）---
 FURIGANA_PAREN_SUFFIX_RE = re.compile(r"\s*[（(][ぁ-んァ-ヶー]+[）)]\s*(?=/|$)")
@@ -86,7 +92,8 @@ def normalize_fullwidth(text: str) -> str:
 
 def strip_leading_numeral_prefix(text: str) -> str:
     """R02+R13：剥离行首/标题前数字序号（保护 8.32、RE:I AM）。"""
-    t = LEADING_NUMERAL_PREFIX_RE.sub("", text or "")
+    t = NUMERIC_TITLE_ORDINAL_RE.sub("", text or "")
+    t = LEADING_NUMERAL_PREFIX_RE.sub("", t)
     t = TRACK_NUMBER_PREFIX_RE.sub("", t)
     return t
 
@@ -241,7 +248,7 @@ def is_noise_line(text: str) -> bool:
     return bool(NOISE_LINE_RE.match((text or "").strip()))
 
 
-def apply_song_cleanup(text: str) -> str:
+def apply_song_cleanup(text: str, *, field_only: bool = False) -> str:
     """对单个歌名字段应用本模块规则（顺序：保护 → 规范化 → 剥离）。
 
     注意：R06/R07/R14 的括号删除只在括号位于「/ 分隔符前」时安全执行，
@@ -264,6 +271,8 @@ def apply_song_cleanup(text: str) -> str:
     if not t:
         return t
 
+    # An already isolated song/artist field must not be reparsed as a pair.
+    # Otherwise e.g. D/N/A becomes D / N/A and 1/3 loses its spelling.
     # 括号清理只对歌名部分（/ 前）执行；跳过括号内部的 /（如日期 2019/05/05、DISH//）
     slash_idx = -1
     depth = 0
@@ -276,14 +285,18 @@ def apply_song_cleanup(text: str) -> str:
             continue
         if depth != 0:
             continue
-        if ch in "/／" and (i == 0 or t[i - 1] not in "/／") and (i + 1 >= len(t) or t[i + 1] not in "/／"):
+        if not field_only and ch in "/／" and (i == 0 or t[i - 1] not in "/／") and (i + 1 >= len(t) or t[i + 1] not in "/／"):
             prev_ch = t[i - 1] if i > 0 else ""
             next_ch = t[i + 1] if i + 1 < len(t) else ""
             # 两侧都是假名/汉字的无空格斜杠是歌名本体（ハロ/ハワユ），不是分隔符
             if _is_japanese_char(prev_ch) and _is_japanese_char(next_ch):
                 continue
-            slash_idx = i
-            break
+            # Prefer an explicit spaced separator over an internal tight slash.
+            if prev_ch.isspace() or next_ch.isspace():
+                slash_idx = i
+                break
+            if slash_idx < 0:
+                slash_idx = i
     if slash_idx > 0:
         song = t[:slash_idx]
         artist = t[slash_idx + 1 :]

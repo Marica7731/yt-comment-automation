@@ -185,3 +185,13 @@ def test_r23_mixed_heading_helpers_are_marked_complete_and_not_title_substrings(
     for text in ("0:20 MySetlist", "0:20 My Set List", "僕のセットリスト", "歌名 Set List"):
         assert not rules.has_marked_song_heading_suffix(text)
     assert not rules.has_marked_song_heading_prefix("《Setlist》Story / Artist")
+
+
+def test_formal_title_punctuation_and_single_field_cleanup():
+    assert rules.apply_song_cleanup("D/N/A", field_only=True) == "D/N/A"
+    assert rules.apply_song_cleanup("D/N/A / Azari feat.flower") == "D/N/A / Azari feat.flower"
+    assert rules.apply_song_cleanup("09．1/3の純情な感情 / SIAM SHADE") == "1/3の純情な感情 / SIAM SHADE"
+    assert rules.apply_song_cleanup("サムライハート(Some Like It Hot!!) / SPYAIR") == "サムライハート(Some Like It Hot!!) / SPYAIR"
+    assert rules.apply_song_cleanup("「僕は...」 / あたらよ") == "「僕は...」 / あたらよ"
+    assert rules.apply_song_cleanup("8.32", field_only=True) == "8.32"
+    assert rules.apply_song_cleanup("AC/DC", field_only=True) == "AC/DC"

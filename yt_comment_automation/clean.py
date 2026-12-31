@@ -22,6 +22,7 @@ from .rules import (
     is_explicit_song_talk_icon_legend,
     is_numbered_yawn_marker,
     normalize_verified_song_title,
+    NUMERIC_TITLE_ORDINAL_RE,
 )
 
 # ---------- 基础文本规整 ----------
@@ -413,6 +414,10 @@ def strip_leading_song_index_marker(text: str) -> str:
     t = (text or "").strip()
     if not t:
         return t
+    # R13: exact known numeric title following a source ordinal.
+    without = NUMERIC_TITLE_ORDINAL_RE.sub("", t).strip()
+    if without != t:
+        return without
     without = re.sub(r"^\d{1,3}\s*[\-—–−]\s*", "", t).strip()
     if without != t:
         return without
@@ -433,6 +438,7 @@ def strip_leading_song_context_marker(text: str) -> str:
 def strip_leading_serial_marker(text: str) -> str:
     t = normalize_timeline_marker_chars(text or "").strip()
     patterns = [
+        NUMERIC_TITLE_ORDINAL_RE,
         # 原文自带编号剥除（防双重编号「14.14.歌名」）：编号后（可隔空格）须紧跟文字，
         # 「8.8」「4.3.2.1」这类数字歌名（编号后是数字）不受影响。
         re.compile(r"^\d{1,3}[.)．。]\s*(?=(?:\d{1,3}[.)．。]\s*)?[A-Za-zぁ-んァ-ヶ一-龯々])"),
@@ -573,7 +579,7 @@ def clean_song_or_artist_part(text: str) -> str:
     if rules_has_protected_title(t):
         return t
     # 先套用确定性统一规则（R06/R07/R13/R14/R15：表演备注、译文括号、注音、日期、序号）
-    t = apply_unified_rules(t)
+    t = apply_unified_rules(t, field_only=True)
     t = strip_transliteration_parens_from_line(t).strip()
     t = strip_timeline_tree_prefix(t)
     t = strip_trailing_latin_annotation_suffix(t)
@@ -863,12 +869,56 @@ def _exclude_explicit_announcement_sections(source_lines: list[str]) -> list[str
     return lines
 
 
+# A complete consecutive numbered music block proves the unnumbered
+# contextual markers are not additional numbered songs. Do not infer that
+# every unnumbered title is noise, or apply this across different sources.
+_CONTEXT_TIMESTAMP = re.compile(r"^\d{1,2}:\d{2}(?::\d{2})?\s+(.+)$")
+_CONTEXT_NUMBERED = re.compile(r"^(\d{1,3})[.．]\s*(.+\s[/／]\s.+)$")
+_NUMBERED_CONTEXT_MARKER = re.compile(
+    r"(?:OP明け|💬\s*(?:こんばんは[～〜~!！]*|トークタイム|スパチャ読み|MC)|"
+    r"💧\s*水汲みタイム|㊗\s*\d{4}年[、,]\s*明けましておめでとうございます[!！]*|"
+    r"🎞\s*エンディングムービー)"
+)
+_OUTSIDE_SETLIST_HEADING = re.compile(r"^⚙\s*セトリ外\s*⚙$")
+_INSIDE_SETLIST_HEADING = re.compile(r"^⚙\s*セットリスト\s*⚙(?:\s*🗝曲名\s*[/／]\s*artist💛)?$", re.I)
+
+
+def _exclude_contextual_timestamp_markers(source_lines: list[str]) -> list[str]:
+    bodies = []
+    for line in source_lines:
+        normalized = normalize_timeline_marker_chars(line)
+        m = _CONTEXT_TIMESTAMP.fullmatch(normalized)
+        # A collapsed row may have mixed timestamps and is not a safe boundary.
+        bodies.append(m.group(1) if m and len(find_timestamp_start_positions_in_line(normalized)) == 1 else None)
+    numbers = [int(m.group(1)) for body in bodies if body
+               if (m := _CONTEXT_NUMBERED.fullmatch(body))]
+    numbered_block = len(numbers) >= 3 and numbers == list(range(1, len(numbers) + 1))
+    outside = False
+    saw_inside = False
+    result = []
+    for line, body in zip(source_lines, bodies):
+        if _INSIDE_SETLIST_HEADING.fullmatch(line.strip()):
+            saw_inside = True
+            outside = False
+        elif _OUTSIDE_SETLIST_HEADING.fullmatch(line.strip()):
+            outside = saw_inside
+        elif body is None:
+            # Unknown mixed layout or new physical heading ends this narrow scope.
+            outside = False
+        if body and ((numbered_block and _NUMBERED_CONTEXT_MARKER.fullmatch(body.strip()))
+                     or (outside and body.strip() == "年越しジャンプ")):
+            result.append(_CLASSIFIED_TALK_BOUNDARY)
+        else:
+            result.append(line)
+    return result
+
+
 def _split_source_timeline_preserving_talk_boundaries(normalized: str) -> list[str]:
     raw_source_lines = normalized.split("\n")
     # R21 applies to the entire original same-source legend even if the
     # declaration itself is inside an R23 non-song section.
     has_legend = any(is_explicit_song_talk_icon_legend(line) for line in raw_source_lines)
-    source_lines = _exclude_explicit_announcement_sections(raw_source_lines)
+    source_lines = _exclude_contextual_timestamp_markers(_exclude_explicit_announcement_sections(raw_source_lines))
     if not has_legend and _CLASSIFIED_TALK_BOUNDARY not in source_lines:
         return split_collapsed_timeline_lines(normalized)
 
@@ -1298,6 +1348,37 @@ def _extract_song_artist_from_setlist_title_line(text: str) -> Optional[dict]:
     return parsed
 
 
+def _title_first_clock_range(clock_line: str) -> Optional[dict]:
+    """Recognize an explicit clock-only range for a numbered title.
+
+    Consume the whole end token, even when malformed, and keep only the
+    reliable start unless both clocks are valid and strictly increasing.
+    A bare second clock on another row is never promoted to an end.
+    """
+    clock_line = normalize_timeline_marker_chars(clock_line).strip()
+    match = re.fullmatch(
+        r"(\d{1,2}:\d{2}(?::\d{2})?)\s*[~～〜\-－—–−]\s*"
+        r"([0-9]+(?::[0-9]*)+(?:[.,][0-9]+)*)?",
+        clock_line,
+    )
+    if not match:
+        return None
+    label, end_token = match.groups()
+    start_seconds = timestamp_to_seconds(label)
+    if start_seconds is None:
+        return None
+    end = None
+    if end_token and re.fullmatch(r"\d{1,2}:\d{2}(?::\d{2})?", end_token):
+        candidate = timestamp_to_seconds(end_token)
+        if candidate is not None and candidate > start_seconds:
+            end = candidate
+    return {
+        "timestamp": {"label": label, "seconds": start_seconds},
+        "timestamp_end_seconds": end,
+        "has_end_token": end_token is not None,
+    }
+
+
 def _find_start_timestamp_after_setlist_title(raw_lines: list[str], start_index: int, max_lookahead: int = 6):
     for j in range(start_index, min(len(raw_lines), start_index + max_lookahead)):
         candidate = strip_weird_leading_chars(raw_lines[j] or "")
@@ -1307,22 +1388,31 @@ def _find_start_timestamp_after_setlist_title(raw_lines: list[str], start_index:
             continue
         if is_likely_translation_only_line(candidate):
             continue
-        if is_timestamp_range_like_line(candidate) or is_timestamp_start_placeholder_line(candidate) or is_timestamp_only_line(
+        explicit_range = _title_first_clock_range(candidate)
+        if explicit_range or is_timestamp_range_like_line(candidate) or is_timestamp_start_placeholder_line(candidate) or is_timestamp_only_line(
             candidate
         ):
-            info = extract_first_timestamp_info(candidate)
+            info = explicit_range["timestamp"] if explicit_range else extract_first_timestamp_info(candidate)
             if not info["label"]:
                 continue
             index = j
             next_line = strip_weird_leading_chars(raw_lines[j + 1] if j + 1 < len(raw_lines) else "")
             if (
                 next_line
+                # A complete range clock row already owns its end token.
+                # Never consume a following bare clock, which can belong to
+                # the next title (including an explicit malformed end token).
+                and not (explicit_range and explicit_range["has_end_token"])
                 and is_timestamp_only_line(next_line)
                 and not is_timestamp_start_placeholder_line(next_line)
                 and (re.match(r"^\d{1,2}:\d{2}(?::\d{2})?\s*[~～〜-－—–−]\s*$", candidate) or not re.search(r"[~～〜-－—–−]", candidate))
             ):
                 index = j + 1
-            return {"timestamp": info, "index": index}
+            return {
+                "timestamp": info,
+                "index": index,
+                "timestamp_end_seconds": explicit_range["timestamp_end_seconds"] if explicit_range else None,
+            }
         if is_standalone_setlist_number_line(candidate) or _extract_song_artist_from_setlist_title_line(candidate):
             return None
         if is_obviously_non_song_text(candidate):
@@ -1361,14 +1451,31 @@ def _normalize_kanji_artist_spacing(items: list[ParsedSong]) -> list[ParsedSong]
     return result
 
 
+# Source-proven NoWorld catalog descriptors. Require a separate bare NoWorld
+# credit in the same extracted setlist; do not remove arbitrary album-looking
+# artist names, guesses, or unknown release metadata.
+_NOWORLD_RELEASE_CREDIT = re.compile(
+    r"NoWorld\s+(?:"
+    r"1st EP\s*(?:「制御不能」|｢制御不能｣)|"
+    r"2nd Album\s*(?:「境界のアポカリプスは謳う」|｢境界のアポカリプスは謳う｣)|"
+    r"7th Anniversary EP\s*(?:「福隠」|｢福隠｣)|"
+    r"6th anniversary Mini Album\s*(?:「ME:rror」|｢ME:rror｣)|"
+    r"EP\s*(?:「緑青ノ心臓」|｢緑青ノ心臓｣)|"
+    r"3rd EP\s*(?:「改想」|｢改想｣))"
+)
+
+
 def _normalize_artist_display(items: list[ParsedSong]) -> list[ParsedSong]:
     character_voice = re.compile(
         r"^\s*[^,、()（）]+\s*[（(]([^()（）]+)[)）]\s*[,，]\s*"
         r"[^,、()（）]+\s*[（(]([^()（）]+)[)）]\s*$"
     )
     normalized = []
+    has_bare_noworld = any(item.artist == "NoWorld" for item in items)
     for item in items:
         artist = item.artist
+        if has_bare_noworld and _NOWORLD_RELEASE_CREDIT.fullmatch(artist or ""):
+            artist = "NoWorld"
         song = normalize_verified_song_title(item.song, artist)
         if item.song.strip() == "シカせんべいのうた":
             match = character_voice.match(artist or "")
@@ -1506,6 +1613,8 @@ def extract_plain_songs_from_source_timeline(text: str) -> list[ParsedSong]:
         if title_parsed:
             time_after = _find_start_timestamp_after_setlist_title(raw_lines, i + 1)
             if time_after and time_after["timestamp"]["label"]:
+                if time_after["timestamp_end_seconds"] is not None:
+                    inline_ends[len(merged_lines)] = time_after["timestamp_end_seconds"]
                 merged_lines.append(f"{time_after['timestamp']['label']} {title_parsed['song']} / {title_parsed['artist']}")
                 i = time_after["index"] + 1
                 continue

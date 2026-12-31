@@ -1121,3 +1121,27 @@ def test_r23_heading_substring_in_product_does_not_end_announcement():
     assert [(i.timestamp_seconds, i.song) for i in clean.extract_plain_songs_from_source_timeline(source)] == [
         (10, "Before"), (50, "Actual Song"),
     ]
+
+
+def test_formal_title_and_slash_regression_from_20261231_setlists():
+    # Actual cached CYBILL and Rico setlist metadata; not refetched.
+    source = """0:39:14 サムライハート(Some Like It Hot!!) / SPYAIR
+0:47:37　09．1/3の純情な感情 / SIAM SHADE
+0:55:26 「僕は...」 / あたらよ
+1:27:18　16．D/N/A / Azari feat.flower
+1:46:00 絶頂讃歌 (Zetchou Sanka | Orgasm Anthem) / 和ぬか
+1:51:00 8.32 / *Luna
+1:56:00 441/miwa
+2:01:00 D/N/A / Azari feat.flower"""
+    items = clean.extract_plain_songs_from_source_timeline(source)
+    assert [(i.song, i.artist, i.timestamp_seconds) for i in items] == [
+        ("サムライハート(Some Like It Hot!!)", "SPYAIR", 2354),
+        ("1/3の純情な感情", "SIAM SHADE", 2857),
+        ("「僕は...」", "あたらよ", 3326),
+        ("D/N/A", "Azari feat.flower", 5238),
+        ("絶頂讃歌", "和ぬか", 6360),
+        ("8.32", "*Luna", 6660),
+        ("441", "miwa", 6960),
+        ("D/N/A", "Azari feat.flower", 7260),
+    ]
+    assert "0:47:37 02. 1/3の純情な感情 - SIAM SHADE" in clean.format_song_items(items, include_timestamps=True)
