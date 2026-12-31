@@ -23,6 +23,7 @@ from .rules import (
     is_numbered_yawn_marker,
     normalize_verified_song_title,
     NUMERIC_TITLE_ORDINAL_RE,
+    strip_protected_title_ordinal,
 )
 
 # ---------- 基础文本规整 ----------
@@ -577,7 +578,7 @@ def clean_song_or_artist_part(text: str) -> str:
     t = strip_leading_song_context_marker(t).strip()
     # 受保护正式标题（R09）：任何清洗步骤都不删改符号，直接返回干净结果
     if rules_has_protected_title(t):
-        return t
+        return strip_protected_title_ordinal(t)
     # 先套用确定性统一规则（R06/R07/R13/R14/R15：表演备注、译文括号、注音、日期、序号）
     t = apply_unified_rules(t, field_only=True)
     t = strip_transliteration_parens_from_line(t).strip()

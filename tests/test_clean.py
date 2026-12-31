@@ -1145,3 +1145,18 @@ def test_formal_title_and_slash_regression_from_20261231_setlists():
         ("D/N/A", "Azari feat.flower", 7260),
     ]
     assert "0:47:37 02. 1/3の純情な感情 - SIAM SHADE" in clean.format_song_items(items, include_timestamps=True)
+
+
+def test_numbered_formal_punctuation_title_preserves_name_only():
+    for song, artist in [
+        ("「僕は...」", "あたらよ"),
+        ("サムライハート(Some Like It Hot!!)", "SPYAIR"),
+        ("1/3の純情な感情", "SIAM SHADE"),
+        ("D/N/A", "Azari feat.flower"),
+        ("8.32", "*Luna"),
+    ]:
+        # A tight numeral before another dotted numeral is ambiguous; keep it for semantic review.
+        prefixes = ("01. ", "") if song == "8.32" else ("01．", "01. ", "")
+        for prefix in prefixes:
+            items = clean.build_comment_songlist([f"0:11:20 {prefix}{song} / {artist}"])
+            assert [(i.song, i.artist) for i in items] == [(song, artist)]

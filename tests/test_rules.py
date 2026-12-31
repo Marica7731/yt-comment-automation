@@ -195,3 +195,11 @@ def test_formal_title_punctuation_and_single_field_cleanup():
     assert rules.apply_song_cleanup("「僕は...」 / あたらよ") == "「僕は...」 / あたらよ"
     assert rules.apply_song_cleanup("8.32", field_only=True) == "8.32"
     assert rules.apply_song_cleanup("AC/DC", field_only=True) == "AC/DC"
+
+
+def test_protected_title_ordinal_does_not_override_name():
+    for title in ("「僕は...」", "サムライハート(Some Like It Hot!!)", 'Don’t say "lazy"'.replace("’", "'")):
+        assert rules.apply_song_cleanup("01．" + title, field_only=True) == title
+        assert rules.apply_song_cleanup(title, field_only=True) == title
+    assert rules.apply_song_cleanup("8.32", field_only=True) == "8.32"
+    assert rules.apply_song_cleanup("01. 8.32", field_only=True) == "8.32"

@@ -121,6 +121,19 @@ def has_protected_title(text: str) -> bool:
     return any(p.search(text or "") for p in PROTECTED_TITLE_PATTERNS)
 
 
+def strip_protected_title_ordinal(text: str) -> str:
+    """Drop a leading source ordinal only when a known formal title begins the remainder."""
+    raw = (text or "").strip()
+    candidate = strip_leading_numeral_prefix(raw).strip()
+    if candidate != raw:
+        for pattern in PROTECTED_TITLE_PATTERNS:
+            match = pattern.match(candidate)
+            if match and (match.end() == len(candidate) or candidate[match.end()].isspace()
+                          or candidate[match.end()] in "/／"):
+                return candidate
+    return raw
+
+
 def strip_performance_note_parens(text: str) -> str:
     """R07：删除末尾表演备注括号（（少し）（ちょっと）（1番/1番のみ）等）。"""
     return PERFORMANCE_NOTE_PAREN_SUFFIX_RE.sub("", text or "")
@@ -255,8 +268,10 @@ def apply_song_cleanup(text: str, *, field_only: bool = False) -> str:
     因此此处先按 / 切分，只对歌名部分做括号清理，歌手字段不动。
     """
     raw = (text or "").strip()
-    if not raw or has_protected_title(raw):
+    if not raw:
         return raw
+    if has_protected_title(raw):
+        return strip_protected_title_ordinal(raw)
 
     # 保护纯数字歌名（8.32、441）
     if re.fullmatch(r"\d{1,4}[.．]\d{1,4}", raw):
