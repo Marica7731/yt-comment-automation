@@ -18,9 +18,9 @@ def fingerprints(root, sections=None):
     found = {}
     for yt, matches in index.items():
         for _, section in matches:
-            idx = songlist_archive.extract_index(section)
-            if idx:
-                digest = hashlib.sha256("\n".join(idx[1]).encode()).hexdigest()
+            text = songlist_archive.index_fingerprint_text(section)
+            if text is not None:
+                digest = hashlib.sha256(text.encode()).hexdigest()
                 found.setdefault(yt, set()).add(digest)
     return {key: ",".join(sorted(values)) for key, values in found.items()}
 

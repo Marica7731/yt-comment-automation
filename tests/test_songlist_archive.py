@@ -232,3 +232,37 @@ def test_diagnostic_near_tail_remains_hold(tmp_path):
     assert songlist_archive.auto_draft_diagnostic(tmp_path,"abcdefghijk",90)==(None,"duration_exceeded")
     assert songlist_archive.auto_draft_diagnostic(tmp_path,"abcdefghijk",102)[1]=="ok"
     assert songlist_archive.auto_draft_diagnostic(tmp_path,"zzzzzzzzzzz",102)==(None,"no_archive")
+
+
+def _paired_archive(root, starts, ranges):
+    folder = root / "songlists" / "range"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "pair.md").write_text(
+        "文件名：pair [abcdefghijk].md\n## 开始时间版索引\n```text\n"
+        + "\n".join(starts) + "\n```\n## 起止时间版索引\n```text\n"
+        + "\n".join(ranges) + "\n```\n", encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize("start_line,reason", [
+    ("00:10 01. Different / Artist", "index_pair_conflict"),
+    ("00:11 01. Alpha / Artist", "index_pair_conflict"),
+    ("00:10 01. Alpha / Other artist", "index_pair_conflict"),
+    ("00:99 01. Alpha / Artist", "invalid_clock"),
+])
+def test_conflicting_paired_rows_never_auto_publish(tmp_path, start_line, reason):
+    _paired_archive(tmp_path, [start_line], ["00:10 ~ 00:20 01. Alpha / Artist"])
+    assert songlist_archive.auto_draft_diagnostic(tmp_path, "abcdefghijk", 120) == (None, reason)
+    assert songlist_archive.import_draft(tmp_path, "abcdefghijk") is None
+    assert "abcdefghijk" in songlist_archive.auto_available_ids(tmp_path)
+
+
+def test_agreeing_pair_with_width_spacing_and_artistless_fallback(tmp_path):
+    _paired_archive(tmp_path,
+        ["0:00:10 01. Ａｌｐｈａ / Artist", "00:30 02. オリ曲", "00:50 03. Alpha / Artist"],
+        ["00:10 ~ 00:20 01. Alpha / Artist", "00:50 ~ 01:00 03. Alpha"])
+    draft, reason = songlist_archive.auto_draft_diagnostic(tmp_path, "abcdefghijk", 120)
+    assert reason == "ok" and draft.song_count == 3
+    assert draft.messages[0].splitlines() == [
+        "00:10-00:20 01. Alpha - Artist", "00:30 02. オリ曲", "00:50-01:00 03. Alpha"
+    ]

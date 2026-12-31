@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import subprocess
+import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -44,6 +45,7 @@ _START_TITLE_ONLY_RE = re.compile(
 )
 # 顺序即优先级：起止时间版 > 开始时间版（RULES.md 通用原则 #2）
 _INDEX_HEADINGS = ("起止时间版索引", "开始时间版索引")
+_INDEX_PATTERNS = (_RANGE_LINE_RE, _START_LINE_RE, _RANGE_TITLE_ONLY_RE, _START_TITLE_ONLY_RE)
 
 _refresh_attempted = False
 
@@ -199,52 +201,79 @@ def _heading_block(section: list[str], heading: str) -> list[str]:
     return []
 
 
+def _clock_seconds(value: str) -> int:
+    parts = [int(x) for x in value.split(":")]
+    if any(x >= 60 for x in parts[1:]):
+        raise ValueError("invalid clock")
+    return sum(v * 60 ** (len(parts) - i - 1) for i, v in enumerate(parts))
+
+def _numbered_index(section: list[str], heading: str):
+    occurrences: dict[int, int] = {}
+    rows = {}
+    for line in _heading_block(section, heading):
+        match = next((m for pattern in _INDEX_PATTERNS if (m := pattern.fullmatch(line.strip()))), None)
+        if match is None:
+            continue
+        number = int(match["num"])
+        occurrence = occurrences.get(number, 0)
+        occurrences[number] = occurrence + 1
+        rows[(number, occurrence)] = (line, match)
+    return rows
+
+def _metadata_key(value: str) -> str:
+    # Harmless width and whitespace differences are not a song/artist conflict.
+    # Preserve punctuation, case and meaningful characters; no fuzzy aliases.
+    return " ".join(unicodedata.normalize("NFKC", value).split())
+
+def paired_index_conflict(section: list[str]) -> str | None:
+    """Validate the same ordinal/occurrence in both blocks before preferring ranges."""
+    start_by_key = _numbered_index(section, _INDEX_HEADINGS[1])
+    range_by_key = _numbered_index(section, _INDEX_HEADINGS[0])
+    for key in sorted(start_by_key.keys() & range_by_key.keys()):
+        start = start_by_key[key][1]
+        span = range_by_key[key][1]
+        try:
+            if _clock_seconds(start["start"]) != _clock_seconds(span["start"]):
+                return "index_pair_conflict"
+        except ValueError:
+            return "invalid_clock"
+        if _metadata_key(start["title"]) != _metadata_key(span["title"]):
+            return "index_pair_conflict"
+        start_artist = _metadata_key(start.groupdict().get("artist") or "")
+        span_artist = _metadata_key(span.groupdict().get("artist") or "")
+        if start_artist and span_artist and start_artist != span_artist:
+            return "index_pair_conflict"
+    return None
+
+
 def extract_index(section: list[str]) -> tuple[str, list[str]] | None:
-    """返回 (kind, 原始行)；按编号优先使用区间时间，缺失行从开始时间版补齐。"""
-    patterns = (
-        _RANGE_LINE_RE,
-        _START_LINE_RE,
-        _RANGE_TITLE_ONLY_RE,
-        _START_TITLE_ONLY_RE,
-    )
-
-    def parse_block(heading: str) -> list[str]:
-        block = _heading_block(section, heading)
-        return [ln for ln in block if any(pattern.match(ln.strip()) for pattern in patterns)]
-
-    def numbered(lines: list[str]) -> list[tuple[tuple[int, int], str]]:
-        occurrences: dict[int, int] = {}
-        output: list[tuple[tuple[int, int], str]] = []
-        for line in lines:
-            text = line.strip()
-            match = None
-            for pattern in patterns:
-                match = pattern.match(text)
-                if match:
-                    break
-            if not match:
-                continue
-            number = int(match["num"])
-            occurrence = occurrences.get(number, 0)
-            occurrences[number] = occurrence + 1
-            output.append(((number, occurrence), line))
-        return output
-
-    start_lines = parse_block(_INDEX_HEADINGS[1])
-    range_lines = parse_block(_INDEX_HEADINGS[0])
-    if range_lines:
-        start_rows = numbered(start_lines)
-        range_rows = numbered(range_lines)
-        start_by_key = dict(start_rows)
-        range_by_key = dict(range_rows)
+    """Prefer ranges only when counterpart rows agree; fill absent rows from starts."""
+    if paired_index_conflict(section):
+        return None
+    start_by_key = _numbered_index(section, _INDEX_HEADINGS[1])
+    range_by_key = _numbered_index(section, _INDEX_HEADINGS[0])
+    if range_by_key:
         order = sorted(start_by_key.keys() | range_by_key.keys())
         return "range", [
-            range_by_key[key] if key in range_by_key else start_by_key[key]
+            (range_by_key[key] if key in range_by_key else start_by_key[key])[0]
             for key in order
         ]
-    if start_lines:
-        return "start", start_lines
+    if start_by_key:
+        return "start", [row[0] for row in start_by_key.values()]
     return None
+
+
+def index_fingerprint_text(section: list[str]) -> str | None:
+    """Keep valid legacy fingerprints; track both index blocks on pair conflicts."""
+    error = paired_index_conflict(section)
+    if error:
+        return "\n".join(
+            ["paired-index-hold:" + error]
+            + [part for heading in _INDEX_HEADINGS
+               for part in [heading, *_heading_block(section, heading)]]
+        )
+    idx = extract_index(section)
+    return "\n".join(idx[1]) if idx else None
 
 
 def build_messages(index_lines: list[str]) -> list[str]:
@@ -322,29 +351,27 @@ def auto_draft_diagnostic(root: str | Path, yt_id: str, duration: int) -> tuple[
     matches = index.get(yt_id, [])
     if not matches:
         return None, "no_archive"
-    patterns = (_RANGE_LINE_RE, _START_LINE_RE, _RANGE_TITLE_ONLY_RE, _START_TITLE_ONLY_RE)
-    def secs(value):
-        parts = [int(x) for x in value.split(":")]
-        if any(x >= 60 for x in parts[1:]):
-            raise ValueError("invalid clock")
-        return sum(v * 60 ** (len(parts)-i-1) for i,v in enumerate(parts))
+    patterns = _INDEX_PATTERNS
     candidates = []
     for label, section in matches:
-        idx = extract_index(section)
-        if not idx:
-            return None, "missing_index"
         for heading in _INDEX_HEADINGS:
             for raw in _heading_block(section, heading):
                 if raw.strip() and not any(p.fullmatch(raw.strip()) for p in patterns):
                     return None, "invalid_line"
+        pair_error = paired_index_conflict(section)
+        if pair_error:
+            return None, pair_error
+        idx = extract_index(section)
+        if not idx:
+            return None, "missing_index"
         last = -1
         seen = set()
         try:
             for pos, line in enumerate(idx[1]):
                 m = next(p.fullmatch(line.strip()) for p in patterns if p.fullmatch(line.strip()))
                 n = int(m["num"])
-                start = secs(m["start"])
-                end = secs(m["end"]) if "end" in m.groupdict() else None
+                start = _clock_seconds(m["start"])
+                end = _clock_seconds(m["end"]) if "end" in m.groupdict() else None
                 if n in seen or n != len(seen)+1:
                     return None, "sequence_invalid"
                 if start < last:

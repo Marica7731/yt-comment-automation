@@ -27,6 +27,25 @@ def test_fingerprint_only_index_changes(tmp_path):
     assert late_archive.fingerprints(tmp_path)!=first
 
 
+def test_fingerprint_tracks_conflicting_start_counterpart_and_repair(tmp_path):
+    folder = tmp_path / "songlists" / "date"
+    folder.mkdir(parents=True)
+    p = folder / "pair.md"
+    good = ("文件名：pair [abcdefghijk].md\n## 开始时间版索引\n```text\n"
+            "00:10 01. Alpha / Artist\n```\n## 起止时间版索引\n```text\n"
+            "00:10 ~ 00:20 01. Alpha / Artist\n```\n")
+    p.write_text(good, encoding="utf-8")
+    first = late_archive.fingerprints(tmp_path)
+    p.write_text(good.replace("00:10 01.", "00:11 01."), encoding="utf-8")
+    conflict = late_archive.fingerprints(tmp_path)
+    assert set(conflict) == set(first) == {"abcdefghijk"}
+    assert conflict != first
+    p.write_text(good.replace("00:10 01.", "00:12 01."), encoding="utf-8")
+    assert late_archive.fingerprints(tmp_path) != conflict
+    p.write_text(good, encoding="utf-8")
+    assert late_archive.fingerprints(tmp_path) == first
+
+
 def test_late_exact_archive_preserves_any_existing_comment(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import Mock
