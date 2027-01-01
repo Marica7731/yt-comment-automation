@@ -34,6 +34,15 @@ The Action keeps:
 
 When the watched video has an unavailable description body, its description remains empty. Never infer one from recommendation, end-screen, autoplay or unrelated timestamped text. Explicit primary/structured description fields remain source candidates.
 
+For Innertube inputs, `raw.comments_response` is the initial comment-list
+response, `raw.comment_page_responses` retains each subsequently fetched list
+page in order (including an already-fetched early-stop page, not the initial
+response again), and `raw.reply_responses` remains the reply collection. An
+empty continuation list means no additional list page was fetched. An older
+payload lacking the field may have incomplete nested raw evidence; do not
+invent pages or trigger extra fetches to fill it. No pagination or cadence
+changes are implied by this raw-evidence field.
+
 The payload cache branch is force-replaced on every run so raw API bodies do not
 accumulate as an unbounded Git history.
 

@@ -318,3 +318,130 @@ def test_description_primary_legacy_and_structured_panel_preserve_actual_body():
         ]}
     }}}]}
     assert yt_fetch._extract_description_candidates(data) == [body]
+
+
+def _page_fixture(comment_id, text, next_token=None):
+    contents = [{
+        "commentEntityPayload": {
+            "properties": {"commentId": comment_id, "content": {"content": text}},
+            "author": {"channelId": "UCsynthetic", "displayName": "synthetic"},
+        }
+    }]
+    if next_token is not None:
+        contents.append({
+            "continuationItemRenderer": {
+                "continuationEndpoint": {"continuationCommand": {"token": next_token}}
+            }
+        })
+    return {"contents": contents}
+
+
+def _stub_innertube_pages(monkeypatch, responses):
+    calls = []
+    initial = {"attributedDescriptionBodyText": {"content": "synthetic description"}}
+    monkeypatch.setattr(yt_fetch, "_fetch_watch_page", lambda video_id: ("key", "version", initial))
+    monkeypatch.setattr(yt_fetch, "_find_newest_comments_continuation", lambda _initial: "first")
+
+    def fake_continuation(api_key, client_version, token):
+        calls.append(token)
+        assert token in responses, f"unexpected request {token}"
+        return responses[token]
+
+    monkeypatch.setattr(yt_fetch, "_fetch_youtube_continuation", fake_continuation)
+    return calls, initial
+
+
+def test_innertube_preserves_second_page_raw_evidence(tmp_path, monkeypatch):
+    first = _page_fixture("first-id", "ordinary comment", "second")
+    second = _page_fixture("second-id", "0:04:30 Example Song")
+    reply = _page_fixture("reply-id", "synthetic reply")
+    calls, initial = _stub_innertube_pages(monkeypatch, {"first": first, "second": second})
+
+    def fake_replies(api_key, client_version, comments_response, entries_out):
+        assert comments_response is first
+        entries_out.extend(yt_fetch._extract_comment_entries(reply))
+        return ["synthetic reply"], [reply]
+
+    monkeypatch.setattr(yt_fetch, "_fetch_comment_reply_texts_with_responses", fake_replies)
+    info = yt_fetch._fetch_youtube_innertube_raw("abcdefghijk", cache_dir=tmp_path)
+    assert calls == ["first", "second"]
+    assert info["raw"]["initial_data"] == initial
+    assert info["raw"]["comments_response"] == first
+    assert info["raw"]["comment_page_responses"] == [second]
+    assert info["raw"]["reply_responses"] == [reply]
+    assert info["comment_entries"] == [
+        {"id": "first-id", "text": "ordinary comment"},
+        {"id": "second-id", "text": "0:04:30 Example Song"},
+        {"id": "reply-id", "text": "synthetic reply"},
+    ]
+    nested = json.dumps(info["raw"], ensure_ascii=False)
+    assert nested.count("second-id") == 1
+    assert nested.count("first-id") == 1
+    assert "0:04:30 Example Song" in nested
+    saved = json.loads((tmp_path / "abcdefghijk.info.json").read_text(encoding="utf-8"))
+    assert saved["raw"]["comment_page_responses"] == [second]
+
+
+def test_innertube_early_stop_retains_fetched_zero_new_page(tmp_path, monkeypatch):
+    first = _page_fixture("new-id", "new comment", "second")
+    second = _page_fixture("old-id", "old comment", "never-fetch")
+    (tmp_path / "yt_comment_ids.json").write_text(json.dumps({"abcdefghijk": ["old-id"]}), encoding="utf-8")
+    calls, _ = _stub_innertube_pages(monkeypatch, {"first": first, "second": second})
+    info = yt_fetch._fetch_youtube_innertube_raw("abcdefghijk", cache_dir=tmp_path, early_stop=True)
+    assert calls == ["first", "second"]
+    assert info["raw"]["comment_page_responses"] == [second]
+    assert info["raw"]["comments_response"] == first
+    assert info["raw"]["reply_responses"] == []
+    assert info["comment_entries"] == [
+        {"id": "new-id", "text": "new comment"},
+        {"id": "old-id", "text": "old comment"},
+    ]
+
+
+def test_innertube_no_new_first_page_retains_empty_page_list(tmp_path, monkeypatch):
+    first = _page_fixture("known-id", "known comment", "never-fetch")
+    (tmp_path / "yt_comment_ids.json").write_text(json.dumps({"abcdefghijk": ["known-id"]}), encoding="utf-8")
+    calls, _ = _stub_innertube_pages(monkeypatch, {"first": first})
+    info = yt_fetch._fetch_youtube_innertube_raw("abcdefghijk", cache_dir=tmp_path)
+    assert calls == ["first"]
+    assert info["raw"]["comments_response"] == first
+    assert info["raw"]["comment_page_responses"] == []
+    assert info["raw"]["reply_responses"] == []
+
+
+def test_innertube_no_comment_continuation_retains_empty_page_list(tmp_path, monkeypatch):
+    calls, _ = _stub_innertube_pages(monkeypatch, {})
+    monkeypatch.setattr(yt_fetch, "_find_newest_comments_continuation", lambda _initial: None)
+    monkeypatch.setattr(yt_fetch, "_find_comments_continuation", lambda _initial: None)
+    info = yt_fetch._fetch_youtube_innertube_raw("abcdefghijk", cache_dir=tmp_path)
+    assert calls == []
+    assert info["raw"]["comments_response"] is None
+    assert info["raw"]["comment_page_responses"] == []
+    assert info["raw"]["reply_responses"] == []
+
+
+def test_innertube_legacy_cached_payload_without_page_list_is_not_refetched(tmp_path, monkeypatch):
+    old = {"id": "abcdefghijk", "raw": {"initial_data": {}, "comments_response": {}, "reply_responses": []}}
+    (tmp_path / "abcdefghijk.info.json").write_text(json.dumps(old), encoding="utf-8")
+    monkeypatch.setattr(yt_fetch, "_fetch_watch_page", lambda *_: pytest.fail("legacy cache should not force refetch"))
+    assert yt_fetch._fetch_youtube_innertube_raw("abcdefghijk", cache_dir=tmp_path) == old
+
+
+def test_innertube_continuation_raw_survives_action_payload(tmp_path, monkeypatch):
+    from yt_comment_automation import youtube_action
+
+    first = _page_fixture("first-action-id", "ordinary comment", "second")
+    second = _page_fixture("second-action-id", "0:07:00 Example Song")
+    calls, _ = _stub_innertube_pages(monkeypatch, {"first": first, "second": second})
+    monkeypatch.setattr(yt_fetch, "fetch_youtube_raw", yt_fetch._fetch_youtube_innertube_raw)
+    payload = youtube_action.run(["abcdefghijk"], tmp_path)
+    assert calls == ["first", "second"]
+    assert payload["failures"] == []
+    saved = json.loads((tmp_path / "payload.json").read_text(encoding="utf8"))
+    raw = saved["results"]["abcdefghijk"]["raw"]
+    assert raw["comments_response"] == first
+    assert raw["comment_page_responses"] == [second]
+    assert raw["reply_responses"] == []
+    assert saved["results"]["abcdefghijk"]["comment_entries"][-1] == {
+        "id": "second-action-id", "text": "0:07:00 Example Song"
+    }

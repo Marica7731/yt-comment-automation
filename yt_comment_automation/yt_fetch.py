@@ -584,6 +584,7 @@ def _fetch_youtube_innertube_raw(
     comments: list[str] = []
     comment_entries: list[dict[str, str]] = []
     comments_response: dict[str, Any] | None = None
+    comment_page_responses: list[dict[str, Any]] = []
     reply_responses: list[dict[str, Any]] = []
     # 自适应翻页：id 账本记录见过的评论，某页全旧即停（追平后每轮只花 1 个请求）
     known_ids = _load_known_comment_ids(cache_dir, video_id)
@@ -598,7 +599,7 @@ def _fetch_youtube_innertube_raw(
         first_new = sum(1 for e in first_entries if e["id"] not in known_ids)
         if first_new > 0:
             # 评论列表分页：第一页有新评论才继续翻「下一页」
-            more_comments, _page_responses = _fetch_comment_pages(
+            more_comments, comment_page_responses = _fetch_comment_pages(
                 api_key, client_version, comments_response, known_ids=known_ids,
                 seen_ids=fetched_ids, early_stop=early_stop,
                 entries_out=comment_entries,
@@ -624,6 +625,9 @@ def _fetch_youtube_innertube_raw(
         "raw": {
             "initial_data": initial_data,
             "comments_response": comments_response,
+            # Preserve every already-fetched continuation page, including a
+            # zero-new-comment stopping page; first_response remains separate.
+            "comment_page_responses": comment_page_responses,
             "reply_responses": reply_responses,
         },
     }
