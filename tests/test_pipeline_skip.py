@@ -687,3 +687,24 @@ def test_existing_owner_comment_never_enters_upgrade(tmp_path, monkeypatch, mess
     monkeypatch.setattr(pipeline.bili_comment, "delete_comment", forbid)
     assert pipeline.process_video(video, tmp_path / "yt_raw", False).status == "already_posted"
     forbid.assert_not_called()
+
+
+def test_exact_luci_terminal_signoff_and_negative_controls():
+    profile = "主播：あかつき るき / Akatsuki Luci@akatsukiluci\n原标题：歌枠"
+    prefix = "Set List\n2:08 拍手喝采歌合 / supercell\n12:32 津軽海峡・冬景色 / 石川さゆり\n16:33 天城越え / 石川さゆり\n"
+    for tail in ("1:37:17 ヴァイ", "1:34:15 メリクリスヴァイ", "2:04:19 ヴァイ\n2:05:00 良いお年を～ﾖｲｵﾄｼｦ～ﾖｲｵﾄｼｦ～..."):
+        text = prefix + tail
+        result = pipeline._exclude_verified_luci_terminal_signoff(text, profile)
+        assert result.strip() == prefix.strip()
+        assert text.endswith(tail)
+    for text, other_profile in (
+        (prefix + "1:37:17 ヴァイ", "主播：別の方@other"),
+        (prefix + "1:37:17 ヴァイ", "原标题：@akatsukiluci"),
+        (prefix + "1:37:17 ヴァイ / Artist", profile),
+        (prefix + "1:37:17 ヴァイして", profile),
+        (prefix + "1:37:17 ヴァイ\n1:40:00 本物の歌 / Artist", profile),
+        ("2:08 曲 / Artist\n1:37:17 ヴァイ", profile),
+        (prefix + "1:37:17 ヴァイ\n2:05:00 良いお年を / Artist", profile),
+        (prefix + "1:37:17 ヴァイ\n別の説明", profile),
+    ):
+        assert pipeline._exclude_verified_luci_terminal_signoff(text, other_profile) == text

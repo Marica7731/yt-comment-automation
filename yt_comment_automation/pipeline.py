@@ -446,6 +446,35 @@ def filter_song_candidates(
     ]
 
 
+def _exclude_verified_luci_terminal_signoff(text: str, desc_profile: str) -> str:
+    """Remove only the independently repeated, channel-bound terminal farewell.
+
+    Keep the raw review evidence untouched. Never use a global title blacklist:
+    a credited or interior occurrence, or another channel, remains a candidate.
+    """
+    if not any(re.fullmatch(r"主播(?:/稿件上传者)?[：:]\s*あかつき\s*るき\s*/\s*Akatsuki\s*Luci@akatsukiluci", line.strip(), re.I)
+               for line in (desc_profile or "").splitlines()):
+        return text
+    lines = (text or "").splitlines(keepends=True)
+    nonempty = [i for i, line in enumerate(lines) if line.strip()]
+    if not nonempty:
+        return text
+    clock = r"(?:\d{1,2}:)?\d{1,2}:[0-5]\d"
+    signoff = re.compile(r"^" + clock + r"\s+(?:ヴァイ|メリクリスヴァイ)$")
+    holiday = re.compile(r"^" + clock + r"\s+良いお年を～ﾖｲｵﾄｼｦ～ﾖｲｵﾄｼｦ～\.\.\.$")
+    drop = [nonempty[-1]]
+    if holiday.fullmatch(lines[drop[0]].strip()) and len(nonempty) >= 2:
+        drop.insert(0, nonempty[-2])
+    if not signoff.fullmatch(lines[drop[0]].strip()):
+        return text
+    # This must follow at least two explicit, credited song rows in this very
+    # comment. Bare titles elsewhere and partial/unrelated comments stay intact.
+    credited = re.compile(r"^" + clock + r"\s+\S.*?\s*[/／]\s*\S")
+    if sum(bool(credited.match(line.strip())) for line in lines[:drop[0]]) < 2:
+        return text
+    return "".join(line for i, line in enumerate(lines) if i not in drop)
+
+
 def _is_songlist_comment(text: str) -> bool:
     """判定评论是否为结构化歌单；感谢语、反应和直播片段一律排除。"""
     ts_re = re.compile(r"(?:^|[^\d:])(\d{1,2}:\d{2}(?::\d{2})?)(?!\d)")
@@ -949,7 +978,9 @@ def process_video(video: collections.CollectionVideo, cache_dir: Path, dry_run: 
         # 歌名/歌手对，条数盖过真歌单评论（BV152pu6GEzJ：7 行出演表压过 6 行真歌单），
         # 所以存在结构化歌单评论时简介一律不参与竞争。
         desc_rank_source = "" if songlist_comments else local_source_text
-        for cand in clean.build_comment_songlist_ranked(songlist_comments, desc_rank_source):
+        rank_comments = [_exclude_verified_luci_terminal_signoff(t, result.desc_profile)
+                         for t in songlist_comments]
+        for cand in clean.build_comment_songlist_ranked(rank_comments, desc_rank_source):
             cand = filter_song_candidates(cand)
             if not cand:
                 continue
