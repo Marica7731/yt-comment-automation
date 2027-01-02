@@ -1160,3 +1160,22 @@ def test_numbered_formal_punctuation_title_preserves_name_only():
         for prefix in prefixes:
             items = clean.build_comment_songlist([f"0:11:20 {prefix}{song} / {artist}"])
             assert [(i.song, i.artist) for i in items] == [(song, artist)]
+
+
+def test_bare_encore_ordinal_before_exact_timestamp():
+    # The creator list used mixed-case En. with no leading emoji.
+    for marker in ("En.", "EN.", "en."):
+        row = clean.parse_song_line_after_timestamp(marker + " 3:49:25 ダンス / 甘葛すもあ")
+        assert row is not None
+        assert row.song == "ダンス" and row.artist == "甘葛すもあ"
+        assert row.timestamp_seconds == 13765 and row.timestamp_end_seconds is None
+    for line in ("En. Welcome / Artist", "En. 3:49:25 トーク",
+                 "En. 3:49:25 配信終了", "En. 3:99:25 ダンス / 甘葛すもあ"):
+        assert clean.parse_song_line_after_timestamp(line) is None
+    rows = clean.extract_plain_songs_from_source_timeline(
+        "01. 0:14:46 Everyday / Bialystocks\n"
+        "02. 0:22:49 プラネテス / seiza\n"
+        "En. 3:49:25 ダンス / 甘葛すもあ"
+    )
+    assert [row.timestamp_seconds for row in rows] == [886, 1369, 13765]
+    assert [row.song for row in rows] == ["Everyday", "プラネテス", "ダンス"]

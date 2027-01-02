@@ -1136,6 +1136,10 @@ def parse_song_line_after_timestamp(line: str) -> Optional[ParsedSong]:
     - 行尾罗马字/译文括号（先删再拆，避免其内部 " - " 被误当分隔符）
     """
     t = strip_weird_leading_chars(line)
+    # A bare En. ordinal (mixed-case included) is a setlist marker only
+    # when followed immediately by a valid standalone timestamp. The
+    # existing non-song and field validation below still applies.
+    t = re.sub(r"^(?i:en)\s*[.．]\s*(?=\d{1,2}:[0-5]\d(?::[0-5]\d)?(?:\s|$))", "", t).strip()
     # 🎸01. 0:05:03 … / 🎸EN. 1:01:08 … / 🎸EX. 0:36:20 …：剥「emoji装饰+序号」组合前缀直到时间戳开头。
     # 剥完序号必须剩时间戳开头才生效（保护 8.8 等数字歌名与无时间戳行）
     for _ in range(3):
